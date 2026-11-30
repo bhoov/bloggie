@@ -19,6 +19,7 @@ import remarkSlideHeadings, { rehypeSlideBoxes } from './lib/slide-headings.js'
 import rehypeMathPunctuation from './lib/math-punctuation.js'
 import postDownloads from './scripts/export/dev.js'
 import slideEditor from './editor/integration.js'
+import deckModules from './lib/deck-modules.js'
 import liveUpdate from './live/integration.js'
 import jumpToSource from './jump/integration.js'
 import { rehypeSourcePositions, withMathPositions } from './jump/annotate.js'
@@ -105,7 +106,9 @@ export default defineConfig({
   // `@/` is src/, so posts import `@/figures/attention-walk/AttentionWalk.svelte` instead of ../../../ paths; `@bloggie/` is
   // bloggie/, the engine (`@bloggie/components/Cite.astro`, a post's `layout: '@bloggie/layouts/Post.astro'`).
   vite: {
-    plugins: [svelteCssInDev(), blogInVite()],
+    // deck-modules: under `npm run dev`, each slide of a deck is compiled as a module of its own, so an edit compiles
+    // only the slides it changed (BLOGGIE_DECK_MODULES=0 compiles the whole deck, as the build does).
+    plugins: [svelteCssInDev(), blogInVite(), ...(process.env.BLOGGIE_DECK_MODULES === '0' ? [] : [deckModules()])],
     resolve: { alias: { '@': fileURLToPath(new URL('src', blog)), '@bloggie': fileURLToPath(engine).replace(/\/$/, '') } },
     build: { assetsInlineLimit: 0 }, // keep imported files (e.g. a figure's JSON parameters) as real, linkable files
     // Pre-bundle the figures' dependencies at dev-server start. Found later, at a figure's first
@@ -113,7 +116,10 @@ export default defineConfig({
     // The engine as an npm package (node_modules/bloggie/) is source, not a dependency to pre-bundle or leave to Node:
     // Vite compiles its .astro and .svelte files, applies `@/` in them, and keeps one copy of each module.
     optimizeDeps: { include: ['d3', 'katex'], exclude: ['bloggie'] },
-    ssr: { noExternal: ['bloggie'] },
+    // @astrojs/svelte 9.1 moved its server renderer to @astrojs/svelte-renderer. Left to Node, that package loads its own
+    // copy of svelte/server, and a figure compiled by Vite reads the component context from Vite's copy: under
+    // `npm run dev`, every server-rendered Svelte figure fails with "Cannot read properties of null (reading 'function')".
+    ssr: { noExternal: ['bloggie', '@astrojs/svelte-renderer'] },
     // The dev server watches the whole project: not the Python environment, or what a post's runs write.
     server: { watch: { ignored: ['**/.venv/**', '**/__pycache__/**', '**/_experiments/runs/**', '**/_experiments/logs/**'] } },
   },

@@ -123,6 +123,11 @@ body {
   text-decoration: none;
 }
 
+/* The home page's link to the site the blog belongs to (site.home in src/site.js), above the title. */
+.home-nav {
+  margin-bottom: 1.5rem;
+}
+
 .article-header {
   margin-bottom: 2.25rem;
   border-bottom: 1px solid var(--axis);

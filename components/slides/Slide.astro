@@ -1,4 +1,5 @@
 ---
+import { TRANSITIONS } from '../../lib/slide-headings.js'
 // One slide of a deck (bloggie/lib/slides.js shows one at a time). The body is ordinary Markdown and
 // math; `kind` chooses the layout and styles the Markdown it contains (bloggie/styles/slides.css).
 // The `#`/`##` heading shorthand (bloggie/lib/slide-headings.js) produces this same component, with
@@ -39,10 +40,25 @@
 // build     reveal the slide's list items one at a time, one per click (lib/slides.js); `## [text build=true] Title`
 // eyebrow   a small line over the title that names the part of the talk, e.g. "What's next"
 // titleStyle  CSS for the title, e.g. "font-size: 60px" (the slide editor writes it)
-// edit      set under `npm run dev` only: the slide's index, for the slide editor (bloggie/editor/)
-const { kind = 'text', title: titleProp = '', byline, label, zoom, svgMax, eqSize, size, noteTop, bg, titleStyle, edit, cols, eyebrow, build } = Astro.props
+// pinned    the blocks under the title do not flow: each stands where its translate puts it, from the slide's top left
+//           corner, so a change to one block moves no other (slides.css). The slide editor pins a slide when it first
+//           changes the size of a block there, or adds or removes one: `## [text pinned=true] Title`
+// skip      the deck passes over this slide when presenting (lib/slides.js); the slide editor's right-click menu on a
+//           thumbnail sets it: `## [text skip=true] Title`
+// transition  the animation that brings this slide in, in place of the deck's (front matter `transition`):
+//           none, fade or push (lib/slide-headings.js TRANSITIONS); going back plays it in reverse
+// edit      set under `npm run dev` only: the slide's index, for the slide editor (bloggie/editor/). The slide is then
+//           marked by two comments, which the dev server cuts its HTML at: after an edit it sends the page only the
+//           slides that changed (bloggie/editor/integration.js)
+const { kind = 'text', title: titleProp = '', byline, label, zoom, svgMax, eqSize, size, noteTop, bg, titleStyle, edit, cols, eyebrow, build, transition, pinned, skip } = Astro.props
+if (transition != null && !TRANSITIONS.includes(transition)) throw new Error(`Slide: unknown transition "${transition}" (one of ${TRANSITIONS.join(', ')})`)
 const titleEdit = edit == null ? undefined : `${edit}/t`
 const title = Astro.slots.has('title') ? await Astro.slots.render('title') : titleProp
+// A title whose text was deleted (a heading with only its [kind …] tag, or title="") stays as an empty box of one
+// line (slides.css), which the slide editor can select and fill again. A slide without a title has none.
+const emptyTitle = !/\S/.test(title.replace(/<(?!img|svg)[^>]*>/g, ''))
+const hasTitle = !emptyTitle || Astro.slots.has('title') || 'title' in Astro.props
+const shownTitle = emptyTitle ? '' : title
 
 const kindClass = { title: 'title-slide', divider: 'divider', text: 'text', reasons: 'text reasons', equation: 'equation', problem: 'problem', demo: 'demo-slide', table: 'table-slide', video: 'video-slide', embed: 'embed-slide' }[kind]
 if (!kindClass) throw new Error(`Slide: unknown kind "${kind}"`)
@@ -58,8 +74,11 @@ const style = [
 const hasNote = Astro.slots.has('note')
 
 // An embed slide's page waits in data-src until lib/slides.js loads it, a slide before it is shown.
+// Under the dev server a slide's own module (lib/deck-modules.js) numbers its blocks "@/<block>", since the module does
+// not know where its slide is in the deck: the slide's number completes them, so there the slots are drawn as HTML.
+const ownIds = (html) => (edit == null ? html : html.replaceAll('data-edit="@/', `data-edit="${edit}/`))
 const embedBody = kind === 'embed' && Astro.slots.has('default')
-  ? (await Astro.slots.render('default')).replace(/<iframe class="embed" src=/g, '<iframe class="embed" data-src=')
+  ? ownIds(await Astro.slots.render('default')).replace(/<iframe class="embed" src=/g, '<iframe class="embed" data-src=')
   : ''
 
 // Body kinds render their Markdown here so a list item that *starts* with $math$ or **bold** can be
@@ -67,42 +86,47 @@ const embedBody = kind === 'embed' && Astro.slots.has('default')
 // cannot tell "starts with" from "contains": :first-child ignores the text before an element.
 const bodyKinds = ['text', 'reasons', 'equation', 'problem', 'table']
 const body = bodyKinds.includes(kind) && Astro.slots.has('default')
-  ? (await Astro.slots.render('default'))
+  ? ownIds(await Astro.slots.render('default'))
       // Under `npm run dev`, jump to source (bloggie/jump/) gives these tags attributes, so allow them.
       .replace(/<li([^>]*)>(\s*)<span class="katex"/g, '<li$1>$2<span class="katex sym"')
       .replace(/<li([^>]*)>(\s*)<strong(?=[\s>])/g, '<li$1>$2<strong class="lead"')
   : ''
+const devSlot = edit != null && Astro.slots.has('default') && !bodyKinds.includes(kind) && kind !== 'embed' ? ownIds(await Astro.slots.render('default')) : null
+const devNote = edit != null && hasNote ? ownIds(await Astro.slots.render('note')) : null
+const mark = (end) => (edit == null ? '' : `<!--${end ? '/' : ''}se-slide ${edit}-->`)
 ---
-<section class={`slide ${kindClass}${cols ? ' cols' : ''}`} data-title={plainTitle} style={style} data-edit-slide={edit} data-build={build && build !== 'false' ? '' : undefined}>
+<Fragment set:html={mark(false)} />
+<section class={`slide ${kindClass}${cols ? ' cols' : ''}`} data-title={plainTitle} style={style} data-edit-slide={edit} data-build={build && build !== 'false' ? '' : undefined} data-transition={transition} data-pinned={pinned && pinned !== 'false' ? '' : undefined} data-skip={skip && skip !== 'false' ? '' : undefined}>
   {kind === 'title' && (
     <>
-      <h1 set:html={title} style={titleStyle} data-edit={titleEdit} />
+      <h1 set:html={shownTitle} style={titleStyle} data-edit={titleEdit} data-empty={emptyTitle || undefined} />
       {byline && <p class="byline">{byline}</p>}
-      <slot />
+      {devSlot != null ? <Fragment set:html={devSlot} /> : <slot />}
     </>
   )}
   {kind === 'divider' && (
     <>
-      <h1 set:html={title} style={titleStyle} data-edit={titleEdit} />
-      <slot />
+      <h1 set:html={shownTitle} style={titleStyle} data-edit={titleEdit} data-empty={emptyTitle || undefined} />
+      {devSlot != null ? <Fragment set:html={devSlot} /> : <slot />}
     </>
   )}
-  {kind === 'video' && <slot />}
+  {kind === 'video' && (devSlot != null ? <Fragment set:html={devSlot} /> : <slot />)}
   {kind === 'embed' && <Fragment set:html={embedBody} />}
   {kind === 'demo' && (
     <>
       {eyebrow && <p class="slide-eyebrow">{eyebrow}</p>}
-      {title && <h2 class="demo-header" set:html={title} style={titleStyle} data-edit={titleEdit} />}
+      {hasTitle && <h2 class="demo-header" set:html={shownTitle} style={titleStyle} data-edit={titleEdit} data-empty={emptyTitle || undefined} />}
       {/* The note is inside the figure's scrolling area, so it scrolls with the figure and cannot land on
           text that scrolls under it (an opened inspector panel). */}
-      <div class="demo"><slot />{hasNote && <div class="demo-note" style={noteTop ? `--note-top: ${noteTop}` : undefined}><slot name="note" /></div>}</div>
+      <div class="demo">{devSlot != null ? <Fragment set:html={devSlot} /> : <slot />}{hasNote && <div class="demo-note" style={noteTop ? `--note-top: ${noteTop}` : undefined}>{devNote != null ? <Fragment set:html={devNote} /> : <slot name="note" />}</div>}</div>
     </>
   )}
   {bodyKinds.includes(kind) && (
     <>
       {eyebrow && <p class="slide-eyebrow">{eyebrow}</p>}
-      {title && <h2 set:html={title} style={titleStyle} data-edit={titleEdit} />}
+      {hasTitle && <h2 set:html={shownTitle} style={titleStyle} data-edit={titleEdit} data-empty={emptyTitle || undefined} />}
       <div class="slide-body" set:html={body} />
     </>
   )}
 </section>
+<Fragment set:html={mark(true)} />

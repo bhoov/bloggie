@@ -6,6 +6,205 @@
 .se-on .deck-viewport {
   top: 44px;
   left: 212px;
+  right: 248px; /* the animation list (animations.js) */
+}
+
+/* While editing, every block shows, whatever its animations (lib/slides.js), so that each can be selected and changed;
+   ▶ Play in the animation list (se-preview) shows the slide's clicks as the audience sees them. */
+body.se-on:not(.se-preview) .slide .step,
+body.se-on:not(.se-preview) .slide .step-hidden {
+  opacity: 1;
+}
+
+body.se-on:not(.se-preview) .slide [data-underline] .underline-part,
+body.se-on:not(.se-preview) .slide [data-underline]:not(:has(.underline-part)) {
+  background-size: 100% var(--underline-width, 0.08em);
+}
+
+/* The block of the animation under the pointer in the list. */
+body.se-on .slide .se-anim-hover {
+  outline: 3px dashed var(--series-1);
+  outline-offset: 6px;
+}
+
+/* A slide skipped when presenting (skip=true): its thumbnail is dimmed and marked. */
+.se-slide-skip {
+  display: none;
+}
+
+.se-slide.se-skipped .se-slide-frame {
+  opacity: 0.4;
+}
+
+.se-slide.se-skipped .se-slide-skip {
+  position: absolute;
+  left: 26px;
+  bottom: 6px;
+  display: block;
+  padding: 2px 6px;
+  font: 600 10px/1.2 var(--sans);
+  color: var(--surface-1);
+  background: var(--text-secondary);
+  border-radius: 4px;
+  pointer-events: none;
+}
+
+/* A thumbnail's right-click menu (panel.js). */
+.se-menu {
+  position: fixed;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  min-width: 140px;
+  padding: 4px;
+  background: var(--surface-1);
+  border: 1px solid var(--axis);
+  border-radius: 7px;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.16);
+}
+
+.se-menu button {
+  padding: 6px 10px;
+  font: 13px var(--sans);
+  text-align: left;
+  color: var(--text-primary);
+  background: none;
+  border: 0;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.se-menu button:hover,
+.se-menu button:focus-visible {
+  background: color-mix(in srgb, var(--series-1) 12%, transparent);
+  outline: none;
+}
+
+/* The animation list: a column on the right, as in Google Slides. */
+.se-anim {
+  position: fixed;
+  top: 44px;
+  right: 0;
+  bottom: 36px;
+  z-index: 45;
+  width: 248px;
+  box-sizing: border-box;
+  overflow: hidden auto;
+  padding: 0 10px 10px;
+  background: var(--page);
+  border-left: 1px solid var(--rule);
+  font: 12px/1.35 var(--sans);
+  color: var(--text-secondary);
+  user-select: none;
+}
+
+.se-anim-head {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 0;
+  background: var(--page);
+  font: 600 12px/1 var(--sans);
+}
+
+.se-anim-head span {
+  flex: 1;
+}
+
+.se-anim button,
+.se-anim select {
+  height: 24px;
+  padding: 0 7px;
+  font: 12px var(--sans);
+  color: var(--text-primary);
+  background: var(--surface-1);
+  border: 1px solid var(--axis);
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.se-anim button:disabled,
+.se-anim select:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.se-anim-add {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-bottom: 10px;
+}
+
+.se-anim-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.se-anim-row {
+  display: flex;
+  gap: 6px;
+  padding: 6px 4px;
+  border-top: 1px solid var(--rule);
+}
+
+.se-anim-row.se-on {
+  background: color-mix(in srgb, var(--series-1) 10%, transparent);
+}
+
+.se-anim-n {
+  flex: none;
+  width: 16px;
+  padding-top: 5px;
+  font-weight: 600;
+  text-align: right;
+  color: var(--text-primary);
+}
+
+.se-anim-body {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.se-anim .se-anim-name {
+  height: auto;
+  min-height: 24px;
+  padding: 3px 6px;
+  text-align: left;
+  overflow-wrap: anywhere;
+  border-color: transparent;
+  background: none;
+}
+
+.se-anim .se-anim-name:hover {
+  border-color: var(--axis);
+}
+
+.se-anim-tools {
+  display: flex;
+  gap: 3px;
+}
+
+.se-anim-tools select {
+  flex: 1;
+  min-width: 0;
+  padding: 0 3px;
+}
+
+.se-anim-tools button {
+  padding: 0 6px;
+}
+
+.se-anim-note {
+  margin: 10px 2px 0;
+  color: var(--text-muted);
 }
 
 .se-toolbar {
@@ -269,6 +468,18 @@
 .se-handle[data-handle="se"] { left: calc(100% + 2px); top: calc(100% + 2px); cursor: nwse-resize; }
 .se-handle[data-handle="w"] { left: -2px; top: 50%; cursor: ew-resize; border-radius: 50%; }
 .se-handle[data-handle="e"] { left: calc(100% + 2px); top: 50%; cursor: ew-resize; border-radius: 50%; }
+
+/* An empty title, while editing: a placeholder in its box, which the page does not show otherwise. */
+body.se-on .slide [data-empty]::before {
+  content: 'Title';
+  color: var(--text-muted);
+  opacity: 0.5;
+}
+
+/* Scale mode (K): every handle scales, a figure's too, and the pointer over the selection says so. */
+body.se-scaling .se-box.se-no-scale .se-handle { display: block; }
+body.se-scaling .se-box .se-handle { cursor: nwse-resize; border-radius: 50%; }
+body.se-scaling .deck { cursor: nwse-resize; }
 
 /* A figure has no text to scale: only its width handles. */
 .se-box.se-no-scale .se-handle:is([data-handle="nw"], [data-handle="ne"], [data-handle="sw"], [data-handle="se"]) {
@@ -545,6 +756,30 @@
 
 .se-panel-head span {
   flex: 1;
+}
+
+.se-panel-head {
+  flex-wrap: wrap;
+}
+
+.se-transition {
+  display: flex;
+  flex-basis: 100%;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-weight: 400;
+  color: var(--text-muted);
+}
+
+.se-transition select {
+  width: 108px;
+  height: 24px;
+  font: 12px var(--sans);
+  color: var(--text-primary);
+  background: var(--surface-1);
+  border: 1px solid var(--axis);
+  border-radius: 5px;
 }
 
 .se-panel-head button {

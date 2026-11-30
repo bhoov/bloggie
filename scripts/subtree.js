@@ -12,8 +12,18 @@ import { execFileSync } from 'node:child_process'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 export class SubtreeError extends Error {}
+
+// Where the engine is in its git repository: the repository's top folder (root), and the engine folder's path from it
+// (prefix). A blog can be a folder of a larger repository, such as a personal site's blog/, so the prefix is not always
+// `bloggie`. Git commands run in root, and every path given to them is relative to root.
+export function engineLocation() {
+  const engine = fileURLToPath(new URL('..', import.meta.url))
+  const git = (...args) => execFileSync('git', args, { cwd: engine, encoding: 'utf8' }).trim()
+  return { root: git('rev-parse', '--show-toplevel'), prefix: git('rev-parse', '--show-prefix').replace(/\/$/, '') }
+}
 
 export function mergeIntoFolder({ root, prefix, commit, message }) {
   const git = (args, env = {}) => execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, ...env } }).trim()

@@ -6,31 +6,75 @@
 //
 // The editor's writes do not reload the page, so the full reload Astro sends for such a write is
 // dropped: for a change of CSS the page has drawn it already, and for any other change the page
-// fetches the server's new render and swaps in the slides and blocks that changed (patch.js). A save
-// from another editor reloads the page as usual.
+// swaps in the slides and blocks that changed (patch.js). This server renders the page itself, waits
+// for the render of the new text, and sends the page only the HTML of the slides that changed, cut at
+// the comments Slide.astro marks each slide with; the page fetches its whole render only if that fails.
+// A save from another editor reloads the page as usual.
 import { createHash } from 'node:crypto'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { setMarkBlocks } from '../lib/slide-headings.js'
-import { EditError, applyEdit, outline, readBlock } from './source.js'
+import { EditError, applyEdit, copyBlocks, outline, readBlock } from './source.js'
+import { align } from './patch.js'
 
 const ENDPOINT = '/__slide-editor'
 // The version of the requests and answers between the page (client.js) and this server. The dev
 // server loads this file when it starts, but the page's code is new on every load: after a change
 // here, the page tells the author to restart `npm run dev` rather than work with an older server.
-export const PROTOCOL = 4
+export const PROTOCOL = 9
 const HISTORY = 200 // undo steps kept per file
 
 const version = (text) => createHash('sha256').update(text).digest('hex').slice(0, 16)
 // A change of CSS as the list of edits the page shows: a batch is its edits.
 const flatten = (edit) => (!edit ? null : edit.type === 'batch' ? edit.edits : [edit])
+const sleep = (ms) => new Promise((done) => setTimeout(done, ms))
+
+// The HTML of each slide of a rendered deck, by index: what lies between the comments that Slide.astro
+// writes around a slide under the dev server.
+const SLIDE_MARK = /<!--(\/?)se-slide (\d+)-->/g
+function cutSlides(html) {
+  const slides = []
+  const starts = new Map()
+  for (const m of html.matchAll(SLIDE_MARK)) {
+    const i = Number(m[2])
+    if (!m[1]) starts.set(i, m.index + m[0].length)
+    else if (starts.has(i)) slides[i] = html.slice(starts.get(i), m.index)
+  }
+  return slides
+}
 
 export default function slideEditor() {
   let root = ''
   const quiet = new Map() // file -> { content, until }: a write whose page reload is dropped
   let dropReloadsUntil = 0
   const histories = new Map() // file -> { undo: [...], redo: [...] }
+  let devServer = null
+
+  // The slides the page draws again after a write (patch.js reconcile: those changed and those new), from this
+  // server's own render of `page` (the deck's path), once it renders the text of `after`. Null when the page has
+  // to fetch its whole render instead.
+  async function changedSlides(page, before, after) {
+    const origin = devServer?.resolvedUrls?.local?.[0]
+    if (!origin || typeof page !== 'string' || !/^\/(?![/\\])/.test(page)) return null
+    const url = new URL(page, origin)
+    if (url.origin !== new URL(origin).origin) return null
+    const wanted = align(before.slides.map((s) => s.hash), after.slides.map((s) => s.hash)).filter(({ op }) => op === 'change' || op === 'insert').map(({ b }) => b)
+    const end = Date.now() + 8000
+    try {
+      while (Date.now() < end) {
+        const html = await (await fetch(url, { headers: { 'cache-control': 'no-store' } })).text()
+        if (/data-edit-version="([^"]+)"/.exec(html)?.[1] === after.render) {
+          const slides = cutSlides(html)
+          if (slides.length !== after.slides.length || wanted.some((b) => slides[b] == null)) return null
+          const transition = /<main class="deck"[^>]*?\sdata-transition="([^"]*)"/.exec(html)?.[1] ?? 'none'
+          return { count: slides.length, transition, slides: Object.fromEntries(wanted.map((b) => [b, slides[b]])) }
+        }
+        await sleep(40)
+      }
+    } catch {}
+    return null
+  }
 
   // The deck file a request names: an existing slides.mdx under src/pages.
   const deckFile = (path) => {
@@ -55,6 +99,7 @@ export default function slideEditor() {
     if (body.version !== current) return { status: 409, error: 'slides.mdx changed outside the editor; the page reloads to show it', reload: true, version: current }
 
     if (body.action === 'read') return { version: current, ...readBlock(source, body.id) }
+    if (body.action === 'copy') return { version: current, texts: copyBlocks(source, body.ids) }
 
     if (body.action === 'edit') {
       const result = applyEdit(source, body.edit)
@@ -66,7 +111,9 @@ export default function slideEditor() {
       history.undo.push({ before: source, after: result.source, rerender, undo: flatten(result.inverse), redo: result.inverse ? flatten(body.edit) : null })
       if (history.undo.length > HISTORY) history.undo.shift()
       history.redo.length = 0
-      return { version: version(result.source), rerender, outline: outline(result.source), id: result.id, slide: result.slide, undo: history.undo.length, redo: 0 }
+      const next = outline(result.source)
+      const fragments = rerender ? await changedSlides(body.page, outline(source), next) : null
+      return { version: version(result.source), rerender, outline: next, fragments, id: result.id, pasted: result.pasted, slide: result.slide, undo: history.undo.length, redo: 0 }
     }
 
     if (body.action === 'undo' || body.action === 'redo') {
@@ -86,7 +133,9 @@ export default function slideEditor() {
       const apply = body.action === 'undo' ? step.undo : step.redo
       const rerender = step.rerender || !apply
       write(file, content)
-      return { version: version(content), rerender, apply: rerender ? null : apply, outline: outline(content), undo: history.undo.length, redo: history.redo.length }
+      const next = outline(content)
+      const fragments = rerender ? await changedSlides(body.page, outline(source), next) : null
+      return { version: version(content), rerender, apply: rerender ? null : apply, outline: next, fragments, undo: history.undo.length, redo: history.redo.length }
     }
     throw new EditError(`unknown action "${body.action}"`)
   }
@@ -117,6 +166,7 @@ export default function slideEditor() {
         })
       },
       'astro:server:setup': ({ server, logger }) => {
+        devServer = server
         const send = server.ws.send.bind(server.ws)
         server.ws.send = (payload, ...rest) => {
           if (payload?.type === 'full-reload' && Date.now() < dropReloadsUntil) return
@@ -131,7 +181,12 @@ export default function slideEditor() {
           }
           // Only this page's own requests: a POST of JSON from the same origin.
           if (req.method !== 'POST' || !/^application\/json\b/.test(req.headers['content-type'] ?? '')) return reply(405, { error: 'POST JSON only' })
-          if (req.headers.origin && new URL(req.headers.origin).host !== req.headers.host) return reply(403, { error: 'wrong origin' })
+          // A proxy or port forward in front of the dev server can rewrite Host, so the browser's own Sec-Fetch-Site
+          // decides when it is present; the Origin-to-Host comparison is the fallback for browsers that do not send it.
+          const site = req.headers['sec-fetch-site']
+          const hosts = [req.headers.host, ...String(req.headers['x-forwarded-host'] ?? '').split(',').map((h) => h.trim())]
+          const sameOrigin = site ? site === 'same-origin' : !req.headers.origin || hosts.includes(new URL(req.headers.origin).host)
+          if (!sameOrigin) return reply(403, { error: 'wrong origin' })
           let raw = ''
           for await (const chunk of req) {
             raw += chunk

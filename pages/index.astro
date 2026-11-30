@@ -17,6 +17,7 @@
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import Base from '../layouts/Base.astro'
+import { Header } from '../lib/header.js'
 import { parseFrontmatter } from '@astrojs/markdown-remark'
 import { site, longDate, isoDate } from '@/site.js'
 
@@ -50,7 +51,9 @@ const chips = [...new Set([...Object.keys(TAGS), ...posts.flatMap((post) => post
 const wasEdited = (post) => post.edited && isoDate(post.edited) > isoDate(post.date)
 ---
 <Base title={site.title}>
+  {Header && <Header />}
   <main class="wrap">
+    {!Header && site.home && <nav class="site-nav home-nav" aria-label="Site"><a href={site.home.href}>{site.home.label}</a></nav>}
     <h1>{site.title}</h1>
     <p class="lede">{site.lede}</p>
     <div class="post-controls">

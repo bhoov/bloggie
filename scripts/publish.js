@@ -18,11 +18,10 @@
 // records the new commit in the blog with a merge commit (scripts/subtree.js), so the next `bloggie:update` and publish
 // start from it.
 import { execFileSync } from 'node:child_process'
-import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
-import { mergeIntoFolder } from './subtree.js'
+import { engineLocation, mergeIntoFolder } from './subtree.js'
 
-const root = fileURLToPath(new URL('../..', import.meta.url))
+const { root, prefix } = engineLocation() // prefix: bloggie, or blog/bloggie in a blog inside a larger repository
 const { values: opts } = parseArgs({ options: {
   m: { type: 'string', short: 'm' },
   body: { type: 'string' },
@@ -39,7 +38,7 @@ const stop = (message) => { console.error(`bloggie:push: ${message}`); process.e
 const slugOf = (url) => /github\.com[:/]([^/]+\/[^/]+?)(?:\.git)?\/?$/.exec(url ?? '')?.[1] ?? null // owner/name
 
 if (!opts.m?.trim()) stop('give the public commit message: npm run bloggie:push -- -m "What changed in the engine"')
-if (git('status', '--porcelain', '--', 'bloggie')) stop('bloggie/ has uncommitted changes; commit them first (only committed content is published)')
+if (git('status', '--porcelain', '--', prefix)) stop(`${prefix}/ has uncommitted changes; commit them first (only committed content is published)`)
 
 git('fetch', '--quiet', opts.upstream, 'main')
 const upstream = git('rev-parse', 'FETCH_HEAD')
@@ -48,9 +47,9 @@ try {
 } catch {
   stop(`Bloggie's main (${upstream.slice(0, 7)}) has changes this blog has not merged; run npm run bloggie:update, commit, and publish again`)
 }
-const tree = git('rev-parse', 'HEAD:bloggie')
+const tree = git('rev-parse', `HEAD:${prefix}`)
 if (tree === git('rev-parse', `${upstream}^{tree}`)) {
-  console.log(`bloggie:push: bloggie/ is the same as Bloggie's main (${upstream.slice(0, 7)}); nothing to publish`)
+  console.log(`bloggie:push: ${prefix}/ is the same as Bloggie's main (${upstream.slice(0, 7)}); nothing to publish`)
   process.exit(0)
 }
 
@@ -94,7 +93,7 @@ for (let attempt = 1; ; attempt++) {
 console.log(`\nbloggie:push: published ${commit.slice(0, 7)} to ${target}`)
 if (opts.main) {
   try {
-    mergeIntoFolder({ root, prefix: 'bloggie', commit, message: `Record Bloggie ${commit.slice(0, 7)}, published from bloggie/` })
+    mergeIntoFolder({ root, prefix, commit, message: `Record Bloggie ${commit.slice(0, 7)}, published from ${prefix}/` })
     console.log('bloggie:push: recorded it in this blog with a merge commit')
   } catch (error) {
     stop(`published, but not recorded in this blog (${error.message}); npm run bloggie:update records it`)

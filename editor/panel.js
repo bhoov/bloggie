@@ -3,10 +3,15 @@
 // goes, the list scrolls when the pointer is near its top or bottom, and Esc cancels. With a
 // thumbnail focused, ↑ ↓ move between slides, ⌘↑ ⌘↓ move the slide up or down, ⌘⇧↑ ⌘⇧↓ to the
 // start or the end, ⌘D duplicates the slide and Delete deletes it; each thumbnail also has buttons
-// for the last two.
+// for the last two. Under the head, two menus set the transition: the one into the slide on the stage
+// (its own, or the deck's), and the deck's. Right-click a thumbnail for a menu: Skip slide (the deck passes over it
+// when presenting; skip=true in its tag) or Show slide, Duplicate and Delete. A skipped slide's thumbnail is dimmed and
+// marked "Skipped".
 //
 // A thumbnail is a copy of the slide's elements, scaled down: it is drawn once when it scrolls into
-// view, and again when the editor changes the slide. It is a picture only. Its figures are copies of
+// view, and again when the editor changes the slide. After slides are added, removed or moved, the editor makes a new
+// list (client.js rebuildPanel): it takes the old list's place and scroll position, and keeps the thumbnails of the
+// slides that stay, so that nothing on the screen moves but what changed. It is a picture only. Its figures are copies of
 // what they show at that moment: an island is turned into a plain element so that it does not start
 // a second figure, a canvas into an image of its pixels, and a video into its poster.
 
@@ -54,14 +59,30 @@ export function stillCopy(element) {
   return copy
 }
 
-export function createPanel({ deck, slides, onPick, onDuplicate, onDelete, onMove, current: shown }) {
+const TRANSITION_NAMES = { none: 'None', fade: 'Fade', push: 'Push' } // lib/slide-headings.js TRANSITIONS
+
+// `reuse(slide)` gives the thumbnail an older list drew of that slide, or null.
+export function createPanel({ deck, slides, onPick, onDuplicate, onDelete, onMove, onSkip, onTransition, onDeckTransition, current: shown, reuse = () => null }) {
   const panel = document.createElement('aside')
   panel.className = 'se-panel'
   panel.setAttribute('aria-label', 'Slides')
   // The slide on the stage: duplicate it, delete it.
   const head = document.createElement('div')
   head.className = 'se-panel-head'
-  head.innerHTML = `<span>Slides</span><button type="button" data-act="duplicate" title="Duplicate the slide on the stage (⌘D in this list)">Duplicate</button><button type="button" data-act="delete" title="Delete the slide on the stage (Delete in this list)">Delete</button>`
+  head.innerHTML = `<span>Slides</span><button type="button" data-act="duplicate" title="Duplicate the slide on the stage (⌘D in this list)">Duplicate</button><button type="button" data-act="delete" title="Delete the slide on the stage (Delete in this list)">Delete</button>
+    <label class="se-transition" title="The animation that brings the slide on the stage in; going back plays it in reverse. Saved as transition=… in the slide's [kind …] tag">Transition in<select data-set="slide"><option value=""></option>${Object.entries(TRANSITION_NAMES).map(([v, n]) => `<option value="${v}">${n}</option>`).join('')}</select></label>
+    <label class="se-transition" title="The animation between every two slides that have none of their own. Saved as transition: in the front matter">Deck default<select data-set="deck">${Object.entries(TRANSITION_NAMES).map(([v, n]) => `<option value="${v}">${n}</option>`).join('')}</select></label>`
+  const slideMenu = head.querySelector('select[data-set="slide"]')
+  const deckMenu = head.querySelector('select[data-set="deck"]')
+  // Show the transitions of the slide on the stage and of the deck.
+  const showTransition = () => {
+    const deckValue = deck.dataset.transition || 'none'
+    deckMenu.value = deckValue
+    slideMenu.options[0].textContent = `Deck's (${TRANSITION_NAMES[deckValue] ?? deckValue})`
+    slideMenu.value = slides[shown()]?.dataset.transition ?? ''
+  }
+  slideMenu.addEventListener('change', () => onTransition(shown(), slideMenu.value))
+  deckMenu.addEventListener('change', () => onDeckTransition(deckMenu.value))
   head.addEventListener('click', (event) => {
     const act = event.target.closest('button[data-act]')?.dataset.act
     if (act === 'duplicate') onDuplicate(shown())
@@ -74,20 +95,71 @@ export function createPanel({ deck, slides, onPick, onDuplicate, onDelete, onMov
     item.className = 'se-slide'
     item.tabIndex = -1
     item.dataset.index = i
-    item.title = `${i + 1}. ${slide.dataset.title ?? ''}`
     item.innerHTML = `<span class="se-slide-n">${i + 1}</span>
       <div class="se-slide-frame" style="width: ${THUMB_WIDTH}px; height: ${THUMB_WIDTH * (9 / 16)}px"><div class="se-slide-stage" style="transform: scale(${scale})"></div></div>
-      <span class="se-slide-tools"><button type="button" data-act="duplicate" title="Duplicate this slide (⌘D)">⧉</button><button type="button" data-act="delete" title="Delete this slide (Delete)">✕</button></span>`
+      <span class="se-slide-tools"><button type="button" data-act="duplicate" title="Duplicate this slide (⌘D)">⧉</button><button type="button" data-act="delete" title="Delete this slide (Delete)">✕</button></span>
+      <span class="se-slide-skip" title="Skipped when presenting; right-click to show it">Skipped</span>`
     panel.append(item)
     return item
   })
+  // Skipped slides (data-skip, from skip=true in the slide's tag): dimmed and marked in the list.
+  const syncSkipped = () => items.forEach((item, k) => item.classList.toggle('se-skipped', !!slides[k]?.hasAttribute('data-skip')))
+  syncSkipped()
+
+  // Right-click a thumbnail: skip its slide when presenting (or show it again), duplicate it, delete it.
+  const menu = document.createElement('div')
+  menu.className = 'se-menu'
+  menu.setAttribute('role', 'menu')
+  const closeMenu = () => {
+    menu.remove()
+    window.removeEventListener('pointerdown', outside, true)
+  }
+  const outside = (event) => { if (!menu.contains(event.target)) closeMenu() }
+  panel.addEventListener('contextmenu', (event) => {
+    const item = event.target.closest('.se-slide')
+    if (!item) return
+    event.preventDefault()
+    const i = Number(item.dataset.index)
+    const skip = slides[i].hasAttribute('data-skip')
+    menu.dataset.index = i
+    menu.innerHTML = `<button type="button" role="menuitem" data-act="skip">${skip ? 'Show slide' : 'Skip slide'}</button>
+      <button type="button" role="menuitem" data-act="duplicate">Duplicate</button>
+      <button type="button" role="menuitem" data-act="delete">Delete</button>`
+    document.body.append(menu)
+    const r = menu.getBoundingClientRect()
+    menu.style.left = `${Math.min(event.clientX, innerWidth - r.width - 4)}px`
+    menu.style.top = `${Math.min(event.clientY, innerHeight - r.height - 4)}px`
+    window.addEventListener('pointerdown', outside, true)
+    menu.querySelector('button').focus()
+  })
+  menu.addEventListener('click', (event) => {
+    const act = event.target.closest('button[data-act]')?.dataset.act
+    if (!act) return
+    const i = Number(menu.dataset.index)
+    closeMenu()
+    if (act === 'skip') onSkip(i, !slides[i].hasAttribute('data-skip'))
+    if (act === 'duplicate') onDuplicate(i)
+    if (act === 'delete') onDelete(i)
+  })
+  menu.addEventListener('keydown', (event) => {
+    event.stopPropagation()
+    const buttons = [...menu.querySelectorAll('button')]
+    const at = buttons.indexOf(document.activeElement)
+    if (event.key === 'Escape') { event.preventDefault(); closeMenu(); items[Number(menu.dataset.index)]?.focus() }
+    else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault()
+      buttons[(at + (event.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length].focus()
+    }
+  })
   const drawn = new Set()
-  const draw = (i) => {
+  const draw = (i, picture = snapshot(slides[i])) => {
     const stage = items[i].querySelector('.se-slide-stage')
-    stage.replaceChildren(snapshot(slides[i]))
+    stage.replaceChildren(picture)
+    items[i].title = slides[i].dataset.title ? `${i + 1}. ${slides[i].dataset.title}` : `Slide ${i + 1}` // a slide whose title is empty
     stage.style.background = getComputedStyle(deck).backgroundColor
     drawn.add(i)
   }
+  slides.forEach((slide, i) => { const kept = reuse(slide); if (kept) draw(i, kept) })
   const seen = new IntersectionObserver((entries) => {
     for (const entry of entries) if (entry.isIntersecting && !drawn.has(Number(entry.target.dataset.index))) draw(Number(entry.target.dataset.index))
   }, { root: panel, rootMargin: '200px 0px' })
@@ -196,6 +268,7 @@ export function createPanel({ deck, slides, onPick, onDuplicate, onDelete, onMov
     onPick(i)
   })
   panel.addEventListener('keydown', (event) => {
+    if (event.target.closest('select')) return // a transition menu keeps its keys
     const mod = event.metaKey || event.ctrlKey
     const handled = () => { event.preventDefault(); event.stopPropagation() }
     const up = ['ArrowUp', 'ArrowLeft'].includes(event.key)
@@ -211,19 +284,56 @@ export function createPanel({ deck, slides, onPick, onDuplicate, onDelete, onMov
     else if (event.key.startsWith('Arrow')) handled()
   })
 
+  // Draw now the thumbnails in view, which the observer would draw only after the screen is painted.
+  const drawInView = () => {
+    const r = panel.getBoundingClientRect()
+    items.forEach((item, i) => {
+      if (drawn.has(i)) return
+      const b = item.getBoundingClientRect()
+      if (b.bottom > r.top - 200 && b.top < r.bottom + 200) draw(i)
+    })
+  }
+
   return {
     element: panel,
-    show() {
-      document.body.append(panel)
+    // `replace`: the list this one takes the place of, at its scroll position.
+    show({ replace } = {}) {
+      if (replace?.element.isConnected) {
+        const top = replace.element.scrollTop
+        replace.detach()
+        replace.element.replaceWith(panel)
+        panel.scrollTop = top
+      } else document.body.append(panel)
+      drawInView()
       items.forEach((item) => seen.observe(item))
     },
     hide() {
       endDrag()
+      closeMenu()
       seen.disconnect()
       panel.remove()
     },
+    detach() {
+      endDrag()
+      closeMenu()
+      seen.disconnect()
+    },
+    // The thumbnail of `slide`, for a new list, if this list drew it.
+    takeThumb(slide) {
+      const i = slides.indexOf(slide)
+      return i >= 0 && drawn.has(i) ? items[i].querySelector('.se-slide-stage').firstElementChild : null
+    },
+    // A slide that is being deleted: its thumbnail goes at once, and the others are numbered as they will be.
+    drop(i) {
+      if (!items[i]) return
+      items[i].style.display = 'none'
+      let n = 0
+      items.forEach((item) => { if (item.style.display !== 'none') item.querySelector('.se-slide-n').textContent = String(++n) })
+    },
     // The slide shown on the stage.
     mark(i) {
+      showTransition()
+      syncSkipped()
       if (i === current) return
       items[current]?.classList.remove('se-current')
       current = i
@@ -231,7 +341,11 @@ export function createPanel({ deck, slides, onPick, onDuplicate, onDelete, onMov
       items[i]?.scrollIntoView({ block: 'nearest' })
     },
     // Draw a slide's thumbnail again, after an edit.
-    refresh(i) { if (drawn.has(i)) draw(i) },
-    focus(i = current) { items[i]?.focus() },
+    refresh(i) { syncSkipped(); if (drawn.has(i)) draw(i) },
+    showTransition() { showTransition(); syncSkipped() },
+    focus(i = current) {
+      items[i]?.focus({ preventScroll: true })
+      items[i]?.scrollIntoView({ block: 'nearest' })
+    },
   }
 }

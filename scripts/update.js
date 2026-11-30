@@ -7,18 +7,15 @@
 //   --ref <name>   its branch (default main)
 //   -m "…"         the merge commit's message (default "Update Bloggie")
 import { execFileSync } from 'node:child_process'
-import { relative } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
-import { mergeIntoFolder, SubtreeError } from './subtree.js'
+import { engineLocation, mergeIntoFolder, SubtreeError } from './subtree.js'
 
 const { values: opts } = parseArgs({ options: {
   repo: { type: 'string', default: 'https://github.com/bhoov/bloggie.git' },
   ref: { type: 'string', default: 'main' },
   m: { type: 'string', short: 'm', default: 'Update Bloggie' },
 } })
-const root = fileURLToPath(new URL('../..', import.meta.url))
-const prefix = relative(root, fileURLToPath(new URL('..', import.meta.url))).replace(/\/$/, '') // bloggie
+const { root, prefix } = engineLocation() // prefix: bloggie, or blog/bloggie in a blog inside a larger repository
 
 execFileSync('git', ['fetch', '--quiet', opts.repo, opts.ref], { cwd: root, stdio: ['ignore', 'ignore', 'inherit'] })
 const upstream = execFileSync('git', ['rev-parse', 'FETCH_HEAD'], { cwd: root, encoding: 'utf8' }).trim()

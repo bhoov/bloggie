@@ -15,6 +15,7 @@ import { site, longDate, isoDate } from '@/site.js'
 import { siteUrl } from '../lib/site-url.js'
 import { roles } from '../lib/roles.js'
 import { pagePath, offersDownloads, downloadNames } from '../lib/pages.js'
+import { Header } from '../lib/header.js'
 
 const { frontmatter, file } = Astro.props
 // The lede is Markdown (links, emphasis, code): front matter is plain data, so render it here, and
@@ -39,10 +40,11 @@ const keyRoles = roles.filter((role) => frontmatter.roles?.includes(role.name))
 ---
 <Base title={frontmatter.title} description={frontmatter.description}>
   {frontmatter.agentSummary && <meta slot="head" name="agent-summary" content={frontmatter.agentSummary} />}
+  {Header && <Header />}
   <main class="wrap" data-share-url={shareUrl}>
-    <nav class="site-nav" aria-label="Blog">
-      <a href={import.meta.env.BASE_URL}>{site.title}</a>
-    </nav>
+    {!Header && <nav class="site-nav" aria-label="Blog">
+      {site.home && <><a href={site.home.href}>{site.home.label}</a> <span aria-hidden="true">/</span> </>}<a href={import.meta.env.BASE_URL}>{site.title}</a>
+    </nav>}
     <header class="article-header">
       {frontmatter.eyebrow && <p class="eyebrow">{frontmatter.eyebrow}</p>}
       <h1>{frontmatter.title}</h1>

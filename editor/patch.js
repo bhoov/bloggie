@@ -189,6 +189,8 @@ export function reconcile(deck, was, is, doc) {
   const drawn = []
   let previous = null
   const ops = align(was.slides.map((s) => s.hash), is.slides.map((s) => s.hash))
+  // A render from the dev server holds only the slides that changed (integration.js): the others stand empty.
+  if (ops.some(({ op, b }) => (op === 'change' || op === 'insert') && fresh[b].hasAttribute('data-se-unsent'))) throw new Error('the dev server did not send a changed slide')
   for (const { op, a, b } of ops) {
     if (op === 'keep') {
       renumber(live[a], b, ids)

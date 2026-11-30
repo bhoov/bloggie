@@ -4,14 +4,19 @@
 // 1600×900 stage scaled to the window. Figures are the post's own Svelte components.
 import Base from './Base.astro'
 import '../styles/slides.css'
+import { TRANSITIONS } from '../lib/slide-headings.js'
 
 const { frontmatter, file } = Astro.props
 // The deck's post: the page one level up (…/<slug>/slides/ -> …/<slug>/). Esc returns to it.
 const postHref = Astro.url.pathname.replace(/slides(\.html|\/)?$/, '')
+// The animation between slides: front matter `transition: fade` (none, fade or push; default none). A
+// slide's own transition=… overrides it for the change into that slide.
+const transition = frontmatter.transition ?? 'none'
+if (!TRANSITIONS.includes(transition)) throw new Error(`${file}: unknown transition "${transition}" (one of ${TRANSITIONS.join(', ')})`)
 ---
 <Base title={frontmatter.title} description={frontmatter.description} bodyClass="slides-body">
   <div class="deck-viewport">
-    <main class="deck" aria-roledescription="slide deck" aria-label={frontmatter.title} data-post={postHref} data-edit-file={import.meta.env.DEV ? file : undefined}>
+    <main class="deck" aria-roledescription="slide deck" aria-label={frontmatter.title} data-post={postHref} data-transition={transition} data-edit-file={import.meta.env.DEV ? file : undefined}>
       <slot />
     </main>
   </div>
