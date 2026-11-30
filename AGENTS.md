@@ -7,7 +7,8 @@ and figures. `template/` is the starter blog that `scripts/create.js` copies (`n
 (`.github/workflows/demo.yml`). `create/` is the npm package `create-bloggie`, which runs `scripts/create.js`.
 
 - An engine file imports only engine files, the blog's site data (`src/site.js`, `src/references.json`,
-  `src/roles.js`) and npm packages, never a post or a figure; `scripts/check-kit.js` fails the build otherwise.
+  `src/roles.js`), the blog's optional top bar (`src/Header.astro`, through `lib/header.js`) and npm packages, never a
+  post or a figure; `scripts/check-kit.js` fails the build otherwise.
 - The engine finds the blog by the folder it runs in (`lib/blog.js`), never by a relative path out of the engine:
   an Astro component imports the site data as `@/site.js`; code that Node runs imports it from `lib/blog.js`.
 - Build every feature as a general one, with no post's names or data in it, and say in a comment what it is for.

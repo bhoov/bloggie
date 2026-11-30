@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url'
 const root = process.cwd() // the blog (lib/blog.js)
 const engine = fileURLToPath(new URL('..', import.meta.url)).replace(/\/$/, '')
 const kit = [engine]
-const site = ['src/site.js', 'src/references.json', 'src/roles.js'].map((p) => join(root, p)) // the site data that the engine reads
+const site = ['src/site.js', 'src/references.json', 'src/roles.js', 'src/Header.astro'].map((p) => join(root, p)) // the site data that the engine reads, and the blog's optional top bar (lib/header.js)
 const exclude = ['template', 'create', 'e2e/report', 'node_modules'].map((p) => join(engine, p))
 const inside = (path, list) => list.some((p) => path === p || path.startsWith(p + '/'))
 

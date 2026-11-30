@@ -78,6 +78,9 @@ a time, with the post's own interactive figures.
 7. **Minimize builds.** Every animation is overhead for the presenter. Default to none. Use a
    build only when the slide asks a question and the build reveals the answer, or when the author asks for one.
    `## [text build=true] Title` reveals the slide's list items one per click.
+   A block animates with its Box's `fadeIn="k"`, `fadeOut="k"` or `underline="k"`, where k is the click on its slide;
+   animations with the same k play together. `underline` draws a line under the parts of the block's math marked
+   `\htmlClass{underline-part}{…}`, in `--underline-color`. The slide editor's animation list (on the right) writes them.
 8. **Prefer a short list to cards.** Use cards only when items need a visual group that a list
    cannot give. When an item has a main idea and a description, make the size difference
    large: main idea 56px bold, description 40px in the secondary color.
@@ -217,13 +220,18 @@ its figure components the same way: the deck must run the post's real interactiv
   out. MDX rules: comments are `{/* … */}`, and literal braces in notes are `\{ \}`.
 - The author can lay out slides by hand in the slide editor (E on a deck under `npm run dev`;
   `bloggie/editor/`). It writes CSS into `slides.mdx`: `<Box style="…">` around a block or a figure tag,
-  a `style` attribute on an element such as `<p slot="note">`, `titleStyle="…"` in a heading's tag,
+  a `style` attribute on an element such as `<p slot="note">`, `titleStyle="…"` and `transition=…` in a heading's tag, `transition:` in the front matter,
   `<span style="color: …">` around words it colored, and `<Box inner="<selector> { … }">` for
   elements inside a block, such as a figure's labels or a
   list's `<Mark>`s (each selector starts at a child of the block's element). A Box renders no element;
   its style goes on the element it holds. When you revise a deck, keep these as they are: they are
   the author's layout, not yours to normalize. A Box's `inner` rules follow the figure's markup, so
   when you change a figure's markup, check the slides that style it.
+- The editor pins a slide when the author first changes the size of a block there, or adds or removes one:
+  `pinned=true` in the heading's tag (`pinned="true"` on a `<Slide>`).
+  On a pinned slide the blocks under the title do not flow; each block's `translate` is its place, from the slide's top left corner.
+  A block you add to a pinned slide needs a `<Box style="translate: …">` too, or it lands in that corner.
+  Do not remove `pinned` or the places when you revise a deck; ask the author first.
 - `<Still src={…} alt="…" />` is the still image of the animation just before it (rule 18;
   `bloggie/components/Still.astro`; a deck needs no import for it). Write it after the figure tag, the `<video>`,
   the `<YouTube>` or the `<Embed>` (after the `<Box>` around it, when it has one), with a blank line between

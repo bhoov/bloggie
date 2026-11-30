@@ -17,6 +17,7 @@
 import { createHash } from 'node:crypto'
 import { relative } from 'node:path'
 import { root } from '../lib/blog.js'
+import { deckParts } from '../lib/deck-parts.js'
 
 let on = false
 export const setSourcePositions = (value) => { on = value }
@@ -37,7 +38,7 @@ function setAttribute(node, name, value) {
 }
 
 // The start of each text node the browser will make from `node`'s children: adjacent texts become one node.
-function textStarts(node) {
+function textStarts(node, at) {
   const starts = []
   let text = false
   for (const child of node.children) {
@@ -76,16 +77,21 @@ export function rehypeSourcePositions() {
   return (tree, file) => {
     const path = file.path ?? file.history?.at(-1)
     if (!on || !path || typeof file.value !== 'string') return
-    const version = versionOf(file.value)
+    // A slide's own module (lib/deck-modules.js): its positions are moved to the lines of slides.mdx it was cut from.
+    const part = deckParts.get(path)
+    const text = part?.deck ? part.source : file.value
+    const shift = part?.deck ? part.line : 0
+    const at = (node) => `${node.position.start.line + shift}:${node.position.start.column}`
+    const version = versionOf(text)
     saved.delete(version)
-    saved.set(version, file.value)
+    saved.set(version, text)
     if (saved.size > KEEP) saved.delete(saved.keys().next().value)
-    const name = relative(root, path)
+    const name = relative(root, part?.deck ?? path)
     const visit = (node, inside) => {
       const marked = isTag(node) && !!node.position
       if (marked) {
-        setAttribute(node, 'data-src', `${at(node)}-${node.position.end.line}:${node.position.end.column}`)
-        const texts = textStarts(node)
+        setAttribute(node, 'data-src', `${at(node)}-${node.position.end.line + shift}:${node.position.end.column}`)
+        const texts = textStarts(node, at)
         if (texts) setAttribute(node, 'data-src-text', texts)
         if (!inside) {
           setAttribute(node, 'data-src-file', name)

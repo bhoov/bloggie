@@ -16,6 +16,9 @@
 //                                  lines (hold ⌘ to place it freely, Shift to keep it on a horizontal,
 //                                  vertical or 45° line, as in Figma)
 //   side / corner handle           width; text size and width together
+//   K                              scale mode, as in Figma: a drag on a block or a handle scales the
+//                                  selected blocks evenly from their center, text, pictures and all
+//                                  (CSS scale); K, V or Esc leaves it
 //   ←↑→↓, Shift+←↑→↓               move 1 px, 10 px
 //   ⌘B, ⌘I, ⌘⇧> ⌘⇧<                bold, italic, larger, smaller text
 //   ⌥⌘L ⌥⌘T ⌥⌘R                    text left, center, right
@@ -31,14 +34,32 @@
 //                                  anywhere on the screen
 //   font, size                     the font menu (the theme's sans, serif and mono) and the size in px
 //   ⌘D, Delete, ⌘A                 duplicate, delete, select every block of the slide
+//   ⌘C, ⌘X, ⌘V                     copy, cut the selected blocks (with their place and style); paste them on
+//                                  the slide shown, after its selected block, or at its end
 //   Tab, Shift+Tab                 next, previous block
 //   ⌘Z, ⌘⇧Z                        undo, redo (the dev server keeps the steps, across reloads)
 //   ⌘S                             save now: the Markdown being edited, a typed size, and a change of
 //                                  CSS still in its pause; the browser does not save the page
 //
+// A pinned slide (pinned=true in its tag; slides.css) does not flow the blocks under its title: each stands where its
+// translate puts it, from the slide's top left corner, so a change to one block moves no other. The editor pins a slide when it first changes the size of a block there
+// (a handle, the text size, font, bold or italic, Reset), or adds or removes one (paste, ⌘D, + Text, Delete): it writes
+// each block's place as its translate, and its width where the pinned slide would wrap or center it otherwise. A paste
+// puts each block where it was on its own slide, over what is there. Pin in the toolbar pins or unpins the slide shown.
+// A change of a block's text or words does not pin its slide.
+//
+// Present (full screen) turns editing off; leaving full screen turns it on again.
+//
 // The column on the left shows every slide (panel.js): click one to show it, drag one to move its
 // slide. There ⌘↑ ⌘↓ move the slide, and ⌘D duplicates it and Delete deletes it, as do the buttons
-// at the column's top for the slide on the stage.
+// at the column's top for the slide on the stage. A deleted slide goes from the stage and the list at once, and the
+// next slide (the one before, for the last) is shown and selected in its place; a moved slide is shown and selected.
+// After either, the list keeps its scroll position and its thumbnails. Right-click a thumbnail to skip its slide when
+// presenting (skip=true in its tag), or to show it again.
+//
+// The column on the right lists the animations of the slide on the stage (animations.js): add a fade in, a fade out or
+// an underline to the selected block, and order them. While editing, every block shows, whatever its animations;
+// ▶ Play there shows the slide's clicks in turn.
 //
 // A change of CSS is sent to the dev server (integration.js), which writes it to slides.mdx; the
 // page shows it already. A change of text, or of the blocks or slides, the page draws from the
@@ -48,13 +69,18 @@
 import './editor.css'
 import { parseRules, scopeRules } from './css.js'
 import { createPanel, stillCopy } from './panel.js'
+import { createAnimations } from './animations.js'
 import { fetchRender, reconcile } from './patch.js'
 import { hex, pickColor } from './eyedropper.js'
 
 const STAGE = { width: 1600, height: 900 }
-const PROTOCOL = 4 // integration.js's: the dev server's half must be as new as this file
+const PROTOCOL = 9 // integration.js's: the dev server's half must be as new as this file
 const ENDPOINT = `${import.meta.env.BASE_URL.replace(/\/?$/, '/')}__slide-editor`
-const MANAGED = ['translate', 'width', 'max-width', 'font-family', 'font-size', 'font-weight', 'font-style', 'text-align', 'color', 'fill', 'z-index', 'position', 'display']
+const MANAGED = ['translate', 'scale', 'width', 'max-width', 'font-family', 'font-size', 'font-weight', 'font-style', 'text-align', 'color', 'fill', 'z-index', 'position', 'display']
+// The CSS a block's size depends on: a change of one pins the block's slide first (pinFirst).
+const LAYOUT = new Set(['width', 'max-width', 'font-size', 'font-family', 'font-weight', 'font-style', 'display'])
+// Blocks whose text starts at their left edge: a pinned one keeps its place without its width, unless its text wraps.
+const LEFT_TEXT = /^(p|ul|ol|h[1-6]|blockquote)$/
 const COLORS = [
   ['Default color', null],
   ['Primary ink', 'var(--text-primary)'],
@@ -85,7 +111,8 @@ const KEYS = [
   ['⌘+click, double-click', 'an element inside a block or figure'],
   ['Option+click', 'use the figure as a reader does'],
   ['drag (⌘: free, Shift: straight)', 'move, snapping to guides'],
-  ['side / corner handle', 'width / scale'],
+  ['side / corner handle', 'width / text size'],
+  ['K', 'scale mode: a drag scales from the center'],
   ['← ↑ → ↓ (Shift)', 'move 1 px (10 px)'],
   ['⌘B, ⌘I, ⌘⇧> ⌘⇧<', 'bold, italic, text size'],
   ['⌥⌘L ⌥⌘T ⌥⌘R', 'text left, center, right'],
@@ -95,6 +122,7 @@ const KEYS = [
   ['double-click text', 'select words to style'],
   ['Enter', 'edit the Markdown'],
   ['⌘D, Delete, ⌘A', 'duplicate, delete, select all'],
+  ['⌘C, ⌘X, ⌘V', 'copy, cut, paste on the slide shown'],
   ['Tab, Shift+Tab', 'next, previous block'],
   ['⌘Z, ⌘⇧Z', 'undo, redo'],
 ]
@@ -119,6 +147,7 @@ export function initEditor(deck) {
   let inner = null // { block, el, selector }: an element inside a block
   let hovered = null
   let dragging = false
+  let scaling = false // scale mode (K): a drag scales instead of moving
   let passing = false // an Option+click, which goes to the figure under the pointer
   let editor = null // the open Markdown editor: { panel, area, id, singleLine, original }
   let words = null // the block whose words are being selected (double-click on text)
@@ -152,7 +181,7 @@ export function initEditor(deck) {
   // one that paints below the element on top (a block sent backward, under its slide's body).
   const under = (x, y) => {
     for (const el of document.elementsFromPoint(x, y)) {
-      if (el.closest('.se-layer, .se-toolbar, .se-panel, .se-source')) return {}
+      if (el.closest('.se-layer, .se-toolbar, .se-panel, .se-anim, .se-source')) return {}
       const block = blockAt(el)
       if (block) return { block, target: el }
     }
@@ -180,6 +209,16 @@ export function initEditor(deck) {
     return [parseFloat(x) || 0, parseFloat(y) || 0]
   }
   const translateValue = (x, y) => (round(x) || round(y) ? `${round(x)}px ${round(y)}px` : null)
+  // An element's scale (CSS scale, as K writes it), as [x, y]; and the value for a scale, null for none.
+  const readScale = (el) => {
+    const value = el.style.scale || getComputedStyle(el).scale
+    const [x, y] = !value || value === 'none' ? [1] : value.split(/\s+/).map(Number)
+    return [x || 1, y || x || 1]
+  }
+  const scaleValue = (x, y) => {
+    const [a, b] = [x, y].map((v) => Math.round(v * 1000) / 1000)
+    return a === 1 && b === 1 ? null : a === b ? String(a) : `${a} ${b}`
+  }
   // Screen px per CSS px of this element's own lengths: the stage scale times any CSS zoom above it
   // (a demo's figure area is zoomed). Measured, so it holds for any transform.
   function unitOf(el) {
@@ -204,7 +243,8 @@ export function initEditor(deck) {
   let queue = Promise.resolve()
   function send(action, payload = {}) {
     const run = async () => {
-      const res = await fetch(ENDPOINT, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action, file, version, ...payload }) })
+      // `page`: the dev server renders this page after a write, and sends back only the slides that changed.
+      const res = await fetch(ENDPOINT, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action, file, version, page: location.pathname + location.search, ...payload }) })
       const data = await res.json().catch(() => ({ error: `the dev server answered HTTP ${res.status}` }))
       if (data.version) version = data.version
       if ('undo' in data) history = { undo: data.undo, redo: data.redo }
@@ -221,17 +261,28 @@ export function initEditor(deck) {
     return result
   }
 
+  // The slides the dev server sent after a write (integration.js), as a render of the deck to reconcile with:
+  // the slides it did not send, which reconcile keeps from the page, stand empty.
+  function fragmentDoc({ count, transition, slides }) {
+    const parts = Array.from({ length: count }, (_, b) => slides[b] ?? '<section class="slide" data-se-unsent></section>')
+    return new DOMParser().parseFromString(`<main class="deck" data-transition="${html(transition)}">${parts.join('')}</main>`, 'text/html')
+  }
+
   // Draw a change of the deck from the server's new render, in place (patch.js); `data.ids` gets the
   // old id → new id of each block kept. If the page cannot be brought to match slides.mdx this way,
   // it reloads, and shows the file as it is.
   async function redraw(before, after, data) {
     setStatus('Drawing…', 'busy')
     const shown = activeSlide()
+    const shownAt = slideList().indexOf(shown)
     const keep = selection.map((el) => el.dataset.edit)
     try {
-      const doc = await fetchRender(after.render)
+      const doc = data.fragments ? fragmentDoc(data.fragments) : await fetchRender(after.render)
       const { ids, drawn, recount } = reconcile(deck, before, after, doc)
       data.ids = ids
+      // The deck's own settings, such as its transition (the front matter), which reconcile leaves.
+      const freshDeck = doc.querySelector('.deck')
+      if (freshDeck) deck.dataset.transition = freshDeck.dataset.transition ?? 'none'
       // The rules of elements inside blocks, for the blocks kept, under their new ids.
       const rules = [...rulesOf].filter(([id]) => ids.has(id)).map(([id, r]) => [ids.get(id), r])
       rulesOf.clear()
@@ -239,10 +290,18 @@ export function initEditor(deck) {
       for (const [id, r] of rules) { rulesOf.set(id, r); loading.set(id, Promise.resolve()) }
       renderLive()
       if (recount) {
-        const index = Number.isInteger(data.slide) ? data.slide : Math.max(0, slideList().indexOf(shown))
+        // The slide shown stays shown. A moved slide is a new element (reconcile), as after the undo of a move: it is
+        // found by its text, the copy nearest its old place.
+        const stays = shown?.isConnected ? slideList().indexOf(shown) : -1
+        const hash = before.slides[shownAt]?.hash
+        const moved = after.slides.map((s, i) => (s.hash === hash ? i : -1)).filter((i) => i >= 0).sort((a, b) => Math.abs(a - shownAt) - Math.abs(b - shownAt))[0]
+        const index = showAfter?.isConnected ? slideList().indexOf(showAfter) : Number.isInteger(data.slide) ? data.slide : stays >= 0 ? stays : moved ?? Math.min(Math.max(0, shownAt), after.slides.length - 1)
+        showAfter = null
         deck.dispatchEvent(new CustomEvent('deck:slides', { detail: { index } }))
         rebuildPanel()
-      } else drawn.forEach((i) => panel.refresh(i))
+      }
+      drawn.forEach((i) => panel.refresh(i))
+      panel.showTransition()
       const problem = mismatch(after)
       if (problem) throw new Error(problem)
     } catch (error) {
@@ -344,6 +403,7 @@ export function initEditor(deck) {
 
   // A block's own CSS (its Box's style, or an element's style attribute).
   function stage(el, set, { now = false } = {}) {
+    if (Object.keys(set).some((p) => LAYOUT.has(p))) pinFirst(el.closest('section.slide'))
     const key = `style ${el.dataset.edit}`
     const entry = pending.get(key) ?? { edit: { type: 'style', id: el.dataset.edit, set: {} }, before: {} }
     for (const property of Object.keys(set)) if (!(property in entry.before)) entry.before[property] = el.style.getPropertyValue(property) || null
@@ -358,6 +418,7 @@ export function initEditor(deck) {
   function stageInner(block, selector, set, { now = false } = {}) {
     const id = block.dataset.edit
     if (!rulesOf.has(id)) return loadRules(block).then(() => stageInner(block, selector, set, { now }), failed)
+    if (Object.keys(set).some((p) => LAYOUT.has(p))) pinFirst(block.closest('section.slide'))
     const key = `inner ${id} ${selector}`
     const entry = pending.get(key) ?? { edit: { type: 'inner', id, selector, set: {} }, before: {} }
     for (const property of Object.keys(set)) if (!(property in entry.before)) entry.before[property] = innerValue(id, selector, property)
@@ -366,6 +427,123 @@ export function initEditor(deck) {
     pending.set(key, entry)
     applyInner(id, selector, set)
     schedule(now)
+  }
+
+  // --- pinned slides (slides.css): the blocks stand where their translate puts them ---------------
+  const isPinned = (slide) => !!slide?.hasAttribute('data-pinned')
+  // A video or an embed slide is one element that fills the stage: nothing to pin.
+  const pinnable = (slide) => !!slide && !slide.matches('.video-slide, .embed-slide')
+  const indexOfSlide = (slide) => Number(slide.dataset.editSlide)
+
+  // Each block of `slide` as the pinned slide would have it, in the same place: the translate that keeps it there, and
+  // its width where the pinned slide would draw it at another width and that would show (its text would wrap
+  // otherwise, or it is centered, right-aligned or not text). Measured with the slide as it is, then pinned, with each
+  // block's translate and scale off; the slide is put back as it was. A figure's island has no box of its own: as
+  // pinned, it will be a Box at the corner of its container, which then covers the slide.
+  function pinnedPlaces(slide) {
+    const blocks = blocksOf(slide)
+    const contents = (el) => getComputedStyle(el).display === 'contents'
+    const own = blocks.map((el) => [el.style.translate, el.style.scale])
+    const moved = blocks.map(readTranslate)
+    const scales = blocks.map(readScale)
+    const units = blocks.map((el) => (!contents(el) ? unitOf(el) : el.parentElement === slide ? stageScale() : unitOf(el.parentElement)))
+    blocks.forEach((el) => { el.style.translate = 'none'; el.style.scale = 'none' })
+    const box = (el) => { const r = rectOf(el); return { left: r.left, top: r.top, width: r.width, height: r.height } }
+    const before = blocks.map(box)
+    // The point a block's scale holds still (transform-origin), as a fraction of its box.
+    const origins = blocks.map((el, i) => {
+      if (contents(el)) return [0.5, 0.5]
+      const [ox, oy] = getComputedStyle(el).transformOrigin.split(' ').map(parseFloat)
+      return [(ox * units[i]) / (before[i].width || 1), (oy * units[i]) / (before[i].height || 1)]
+    })
+    const was = isPinned(slide)
+    slide.setAttribute('data-pinned', '')
+    const after = blocks.map((el) => {
+      if (!contents(el)) return box(el)
+      const r = el.parentElement.getBoundingClientRect()
+      return { left: r.left, top: r.top, width: NaN, height: NaN }
+    })
+    if (!was) slide.removeAttribute('data-pinned')
+    blocks.forEach((el, i) => { el.style.translate = own[i][0]; el.style.scale = own[i][1] })
+    return new Map(blocks.map((el, i) => {
+      const [unit, [x, y], b, a, [sx, sy], [fx, fy]] = [units[i], moved[i], before[i], after[i], scales[i], origins[i]]
+      const otherWidth = !(Math.abs(b.width - a.width) < unit)
+      const shows = Math.abs(b.height - a.height) >= unit || contents(el) || !LEFT_TEXT.test(el.localName) || !/^(left|start)$/.test(getComputedStyle(el).textAlign)
+      const width = otherWidth && shows ? b.width : a.width
+      const height = otherWidth && shows ? b.height : a.height
+      // A scaled block of another size: its scale's fixed point moves, and what the scale draws with it.
+      const dx = (b.left - a.left + (1 - sx) * fx * (b.width - (width || b.width))) / unit
+      const dy = (b.top - a.top + (1 - sy) * fy * (b.height - (height || b.height))) / unit
+      const set = { translate: translateValue(x + dx, y + dy) }
+      if (otherWidth && shows) set.width = `${round(b.width / unit)}px`
+      return [el, set]
+    }))
+  }
+
+  // Pin `slide` ahead of a change of CSS that changes a block's size: the pin waits with that change, and goes in its
+  // request (flush), as one step to undo. The caller schedules the request.
+  function pinFirst(slide) {
+    if (!pinnable(slide) || isPinned(slide)) return
+    const index = indexOfSlide(slide)
+    const places = pinnedPlaces(slide)
+    slide.setAttribute('data-pinned', '')
+    pending.set(`pin ${index}`, { edit: { type: 'slide-pinned', slide: index, value: true }, before: {}, undo: () => slide.removeAttribute('data-pinned') })
+    for (const [el, set] of places) stage(el, set)
+    clearTimeout(commitTimer)
+  }
+
+  // Pin `slide` on the page now, and give the edits that write it, with what takes it back on the page.
+  function pinEdits(slide) {
+    if (!pinnable(slide) || isPinned(slide)) return { edits: [], undo: () => {} }
+    flush()
+    const places = pinnedPlaces(slide)
+    const before = [...places.keys()].map((el) => [el, { translate: el.style.translate || null, width: el.style.width || null }])
+    slide.setAttribute('data-pinned', '')
+    places.forEach((set, el) => applyStyle(el, set))
+    const edits = [{ type: 'slide-pinned', slide: indexOfSlide(slide), value: true }, ...[...places].map(([el, set]) => ({ type: 'style', id: el.dataset.edit, set }))]
+    return { edits, undo: () => { slide.removeAttribute('data-pinned'); before.forEach(([el, set]) => applyStyle(el, set)) } }
+  }
+
+  // An edit that adds or removes blocks of `slide`, after the edits that pin it: one step to undo.
+  function afterPin(slide, edit) {
+    const { edits, undo } = pinEdits(slide)
+    if (!edits.length) return { edit, undo }
+    return { edit: { type: 'batch', edits: [...edits, ...(edit.type === 'batch' ? edit.edits : [edit])] }, undo }
+  }
+
+  // Pin in the toolbar: pin the slide shown, or unpin it, which lets it lay out its blocks again: their places and
+  // widths go. The title flows on both kinds of slide; it keeps its place.
+  function togglePin() {
+    const slide = activeSlide()
+    if (!pinnable(slide)) return
+    const chosen = selection.map((el) => el.dataset.edit)
+    const reselect = () => select(chosen.map(byId).filter(Boolean))
+    if (!isPinned(slide)) {
+      const { edits, undo } = pinEdits(slide)
+      structural(edits.length === 1 ? edits[0] : { type: 'batch', edits }, reselect, undo)
+    } else {
+      flush()
+      const all = blocksOf(slide)
+      const before = all.map((el) => [el, { translate: el.style.translate || null, width: el.style.width || null }])
+      const title = all.find(isTitle)
+      const blocks = all.filter((el) => el !== title)
+      const sets = new Map(blocks.map((el) => [el, { translate: null, width: null }]))
+      if (title) {
+        const [x, y] = readTranslate(title)
+        const unit = unitOf(title)
+        title.style.translate = 'none'
+        const pinned = rectOf(title)
+        slide.removeAttribute('data-pinned')
+        sets.forEach((set, el) => applyStyle(el, set))
+        const flowing = rectOf(title)
+        sets.set(title, { translate: translateValue(x + (pinned.left - flowing.left) / unit, y + (pinned.top - flowing.top) / unit) })
+      }
+      slide.removeAttribute('data-pinned')
+      sets.forEach((set, el) => applyStyle(el, set))
+      const edits = [{ type: 'slide-pinned', slide: indexOfSlide(slide), value: false }, ...[...sets].map(([el, set]) => ({ type: 'style', id: el.dataset.edit, set }))]
+      structural({ type: 'batch', edits }, reselect, () => { slide.setAttribute('data-pinned', ''); before.forEach(([el, set]) => applyStyle(el, set)) })
+    }
+    renderToolbar()
   }
 
   // Everything waiting goes in one request: one step to undo.
@@ -458,7 +636,9 @@ export function initEditor(deck) {
     <span class="se-group">
       <button type="button" data-act="text" class="se-needs-block" title="Edit the Markdown (Enter, or double-click the block)">Edit text</button>
       <button type="button" data-act="add" title="Add a paragraph after the selected block, or at the end of the slide">+ Text</button>
-      <button type="button" data-act="reset" class="se-needs-block" title="Remove the position, size, font, color and layer changes">Reset</button>
+      <button type="button" data-act="scale-mode" title="Scale mode (K): a drag scales the selection from its center">Scale</button>
+      <button type="button" data-act="pin" aria-pressed="false" title="Pinned: each block of the slide stays where it is when another changes. The editor pins a slide when it first changes the size of a block, or adds or removes one. Press to pin the slide, or to unpin it: it lays out its blocks again, and their places and widths go">Pin</button>
+      <button type="button" data-act="reset" class="se-needs-block" title="Remove the position, scale, size, font, color and layer changes (on a pinned slide, the block keeps its place and width)">Reset</button>
       <button type="button" data-act="delete" class="se-needs-block" title="Delete the selected blocks (Delete); inside a block, hide the element on the slide">Delete</button>
     </span>
     <span class="se-group">
@@ -480,26 +660,44 @@ export function initEditor(deck) {
   const helpEl = toolbar.querySelector('.se-help')
   const button = (act) => toolbar.querySelector(`[data-act="${act}"]`)
 
-  const makePanel = () => createPanel({
+  const makePanel = (old) => createPanel({
     deck,
     slides: slideList(),
     onPick: (i) => { select([]); location.hash = `#${i + 1}` },
     onDuplicate: (i) => slideEdit('duplicate-slide', i),
     onDelete: (i) => slideEdit('delete-slide', i),
+    onSkip: (i, value) => structural({ type: 'slide-skip', slide: i, value }, () => { panel.showTransition(); renderToolbar() }),
+    onTransition: (i, value) => structural({ type: 'slide-transition', slide: i, value }, null, () => panel.showTransition()),
+    onDeckTransition: (value) => structural({ type: 'deck-transition', value }, null, () => panel.showTransition()),
+    // The moved slide is shown and selected, as in Keynote.
     onMove: (from, to) => {
       select([])
       structural({ type: 'move-slide', slide: from, to }, (data) => panel.focus(data.slide), rebuildPanel)
     },
     current: activeIndex,
+    reuse: (slide) => old?.takeThumb(slide) ?? null,
   })
   let panel = makePanel()
-  // After slides were added, removed or moved: a new list, shown if editing is on.
+  const animations = createAnimations({
+    activeSlide,
+    activeIndex,
+    blocks: () => blocksOf(activeSlide()).filter((b) => !isTitle(b)),
+    selected: () => (inner ? [] : selection),
+    describe,
+    onEdit: (edit) => structural(edit),
+    onSelect: (el) => select([el]),
+  })
+  // After slides were added, removed or moved: a new list in the old one's place, at its scroll position, with the
+  // thumbnails it had of the slides that stay.
   function rebuildPanel() {
-    panel.hide()
-    panel = makePanel()
-    if (on) panel.show()
+    const old = panel
+    panel = makePanel(old)
+    if (on && old.element.isConnected) panel.show({ replace: old })
+    else { old.hide(); if (on) panel.show() }
     lastIndex = -1
   }
+  // The slide to show after slides are added, removed or moved (redraw), if it is still in the deck.
+  let showAfter = null
   let thumbTimer = null
   const refreshThumb = () => {
     clearTimeout(thumbTimer)
@@ -546,15 +744,19 @@ export function initEditor(deck) {
   function renderToolbar() {
     const any = !!(inner || selection.length)
     toolbar.classList.toggle('se-has-block', any)
+    const slide = activeSlide()
+    button('pin').disabled = !pinnable(slide)
+    button('pin').classList.toggle('se-on', isPinned(slide))
+    button('pin').setAttribute('aria-pressed', String(isPinned(slide)))
     button('undo').disabled = !history.undo
     button('redo').disabled = !history.redo
-    button('delete').disabled = !any || (!inner && selection.every(isTitle))
+    button('delete').disabled = !any
     button('delete').textContent = inner ? 'Hide' : 'Delete'
     button('text').disabled = !!inner || selection.length !== 1
     toolbar.querySelectorAll('[data-act="layer"]').forEach((b) => { b.disabled = !!inner })
     const what = toolbar.querySelector('.se-what')
     if (!any) {
-      what.textContent = activeSlide() ? `Slide ${activeIndex() + 1}` : ''
+      what.textContent = activeSlide() ? `Slide ${activeIndex() + 1}${activeSlide().hasAttribute('data-skip') ? ' · skipped when presenting' : ''}` : ''
       return
     }
     const shown = inner?.el ?? primary()
@@ -594,6 +796,8 @@ export function initEditor(deck) {
     if (act === 'eyedrop') return eyedrop()
     if (act === 'undo' || act === 'redo') return undo(act)
     if (act === 'add') return addText()
+    if (act === 'scale-mode') return setScaleMode()
+    if (act === 'pin') return togglePin()
     if (!targets().length) return
     ;({
       smaller: () => stepSize(-2),
@@ -710,6 +914,7 @@ export function initEditor(deck) {
     while (outlines.length < outlined.length) { const o = document.createElement('div'); o.className = 'se-outline'; layer.append(o); outlines.push(o) }
     outlines.forEach((o, i) => place(o, outlined[i] ?? null))
     place(hoverBox, !dragging && hovered && !selection.includes(hovered) && hovered !== inner?.el ? hovered : null)
+    animations.update()
     requestAnimationFrame(frame)
   }
 
@@ -834,9 +1039,12 @@ export function initEditor(deck) {
     const anchor = { x: left ? r0.right : r0.left, y: top ? r0.bottom : r0.top }
     const start = event.clientX
     const set = {}
-    const initial = Object.fromEntries(['font-size', 'width', 'max-width', 'translate'].map((p) => [p, el.style.getPropertyValue(p) || null]))
+    const own = () => Object.fromEntries(['font-size', 'width', 'max-width', 'translate'].map((p) => [p, el.style.getPropertyValue(p) || null]))
+    let initial = null
     dragging = true
     listen((ev) => {
+      // The first move pins the slide (a change of size), so that the other blocks stay where they are.
+      if (!initial) { pinFirst(el.closest('section.slide')); initial = own() }
       const dx = ((ev.clientX - start) / unit) * (left ? -1 : 1)
       const k = Math.max(0.1, (w0 + dx) / w0)
       if (corner) set['font-size'] = `${clamp(round(size0 * k), 6, 400)}px`
@@ -853,10 +1061,65 @@ export function initEditor(deck) {
       renderToolbar()
     }, () => {
       dragging = false
-      if (!Object.keys(set).length) return
+      if (!Object.keys(set).length) return schedule(true)
       const final = { ...set, translate: translateValue(...readTranslate(el)) }
       applyStyle(el, initial) // so that stage() records the values from before the drag
       stage(el, final, { now: true })
+    })
+  }
+
+  // Scale mode (K): a drag scales the selected blocks (or the element inside a block) evenly, by the pointer's
+  // distance from the center of the selection over its distance when the drag began. It writes CSS scale, which
+  // scales a block's text, pictures and spacing together; each block's center moves away from the selection's
+  // center by the same factor (a single block stays where it is), which a change of translate keeps.
+  function setScaleMode(value = !scaling) {
+    scaling = value
+    document.body.classList.toggle('se-scaling', scaling)
+    button('scale-mode').classList.toggle('se-on', scaling)
+    setStatus(scaling ? 'Scale mode: drag a block or a handle to scale it from its center. K, V or Esc leaves it' : '')
+  }
+  function startScale(event) {
+    const within = inner
+    const items = targets().map((el) => {
+      const r = rectOf(el)
+      const [x, y] = readTranslate(el)
+      return { el, unit: unitOf(el), x, y, scale: readScale(el), cx: r.left + r.width / 2, cy: r.top + r.height / 2, initial: { scale: el.style.getPropertyValue('scale') || null, translate: el.style.getPropertyValue('translate') || null } }
+    })
+    if (!items.length) return
+    const box = union(items.map((i) => rectOf(i.el)))
+    const center = { x: box.left + box.width / 2, y: box.top + box.height / 2 }
+    const start = { x: event.clientX, y: event.clientY }
+    const d0 = Math.max(8, Math.hypot(start.x - center.x, start.y - center.y))
+    let moved = false
+    dragging = true
+    listen((ev) => {
+      if (!moved && Math.hypot(ev.clientX - start.x, ev.clientY - start.y) < 3) return
+      moved = true
+      const f = Math.max(0.05, Math.hypot(ev.clientX - center.x, ev.clientY - center.y) / d0)
+      for (const i of items) {
+        i.el.style.setProperty('scale', scaleValue(i.scale[0] * f, i.scale[1] * f) ?? '1')
+        // Where the center should be, and where the element's transform origin put it (an SVG shape scales from
+        // its corner): the translate makes up the difference.
+        i.el.style.setProperty('translate', `${i.x}px ${i.y}px`)
+        const r = rectOf(i.el)
+        const ex = (center.x + (i.cx - center.x) * f - (r.left + r.width / 2)) / i.unit
+        const ey = (center.y + (i.cy - center.y) * f - (r.top + r.height / 2)) / i.unit
+        i.el.style.setProperty('translate', `${round(i.x + ex)}px ${round(i.y + ey)}px`)
+      }
+      const s = readScale(items.at(-1).el)
+      setStatus(`Scale ${Math.round(s[0] * 100)}%`)
+    }, () => {
+      dragging = false
+      if (!moved) return
+      for (const i of items) {
+        const final = { scale: scaleValue(...readScale(i.el)) }
+        const translate = translateValue(...readTranslate(i.el))
+        if (translate !== translateValue(i.x, i.y)) final.translate = translate
+        applyStyle(i.el, i.initial) // so that stage() records the values from before the drag
+        if (within) stageInner(within.block, within.selector, final)
+        else stage(i.el, final)
+      }
+      flush()
     })
   }
 
@@ -1123,8 +1386,11 @@ export function initEditor(deck) {
       if (rule?.[1].length) stageInner(inner.block, inner.selector, Object.fromEntries(rule[1].map(([p]) => [p, null])), { now: true })
       return
     }
+    // A reset of a size pins the slide first; on a pinned slide, a block keeps its place and width.
+    if (selection.some((el) => [...LAYOUT].some((p) => el.style.getPropertyValue(p)))) pinFirst(activeSlide())
     for (const el of selection) {
-      const set = Object.fromEntries(MANAGED.filter((p) => el.style.getPropertyValue(p)).map((p) => [p, null]))
+      const kept = isPinned(el.closest('section.slide')) ? ['translate', 'width'] : []
+      const set = Object.fromEntries(MANAGED.filter((p) => !kept.includes(p) && el.style.getPropertyValue(p)).map((p) => [p, null]))
       if (Object.keys(set).length) stage(el, set)
       // and the CSS for the elements inside it, when the editor has read it
       for (const [selector, declarations] of rulesOf.get(el.dataset.edit) ?? []) if (declarations.length) stageInner(el, selector, Object.fromEntries(declarations.map(([p]) => [p, null])))
@@ -1289,36 +1555,115 @@ export function initEditor(deck) {
     }
   }
 
+  // A new paragraph goes after the selected block, or at the end of the slide. On the pinned slide it stands under the
+  // selected block, or at the left of the slide's middle, as wide as the rest of the slide.
   function addText() {
-    const blocks = blocksOf(activeSlide()).filter((b) => !isTitle(b))
+    const slide = activeSlide()
+    const blocks = blocksOf(slide).filter((b) => !isTitle(b))
     const after = primary()?.dataset.edit ?? blocks.at(-1)?.dataset.edit ?? `${activeIndex()}/t`
-    structural({ type: 'insert', after, text: 'New text' }, (data) => openEditor(byId(data.id)))
+    let set
+    if (pinnable(slide)) {
+      const container = slide.querySelector(':scope > .slide-body, :scope > .demo')
+      const unit = container ? unitOf(container) : stageScale()
+      const s = slide.getBoundingClientRect()
+      const content = contentBox(slide)
+      const ref = primary() && slide.contains(primary()) ? rectOf(primary()) : null
+      const x = ref ? ref.left : content.left
+      const y = ref ? ref.bottom + 24 * stageScale() : content.top + content.height / 2
+      set = { translate: translateValue((x - s.left) / unit, (y - s.top) / unit) ?? '0px 0px', width: `${round((content.right - x) / unit)}px` }
+    }
+    const { edit: pinned, undo } = afterPin(slide, { type: 'insert', after, text: 'New text', set })
+    structural(pinned, (data) => openEditor(byId(data.id)), undo)
   }
 
   // Later blocks first, so that each edit's ids still hold when it runs.
   const lastFirst = (els) => [...els].sort((a, b) => blockIndex(b) - blockIndex(a))
   const oneOrBatch = (edits) => (edits.length === 1 ? edits[0] : { type: 'batch', edits })
 
+  // A title is emptied rather than removed (source.js removeTitle): its box stays in its place, selected, for a new
+  // title.
   function removeSelection() {
     if (inner) return setEach(() => ({ display: 'none' }), true)
-    const els = lastFirst(selection.filter((el) => !isTitle(el)))
+    const els = lastFirst(selection)
     if (!els.length) return
+    const faded = els.map((el) => [el, el.style.opacity])
     els.forEach((el) => { el.style.opacity = '0.3' })
     select([])
-    structural(oneOrBatch(els.map((el) => ({ type: 'delete', id: el.dataset.edit }))))
+    const titles = els.filter(isTitle).map((el) => el.dataset.edit)
+    // Deleting a block pins its slide first, so that the others stay where they are. An emptied title keeps its box.
+    const removal = oneOrBatch(els.map((el) => ({ type: 'delete', id: el.dataset.edit })))
+    const { edit: pinned, undo } = titles.length === els.length ? { edit: removal, undo: () => {} } : afterPin(activeSlide(), removal)
+    structural(pinned, () => {
+      if (!titles.length) return
+      select(titles.map(byId))
+      setStatus('Title emptied: its box keeps its place. Type, or press Enter, to write a new one', 'ok')
+    }, () => { undo(); faded.forEach(([el, opacity]) => { el.style.opacity = opacity }) })
   }
 
   function duplicateSelection() {
     const els = lastFirst(selection.filter((el) => !isTitle(el)))
     if (!els.length) return
-    structural(oneOrBatch(els.map((el) => ({ type: 'duplicate', id: el.dataset.edit }))), (data) => select(els.length === 1 ? [byId(data.id)] : []))
+    // The copy stands on the original, on the slide pinned first.
+    const { edit, undo } = afterPin(activeSlide(), oneOrBatch(els.map((el) => ({ type: 'duplicate', id: el.dataset.edit }))))
+    structural(edit, (data) => select(els.length === 1 ? [byId(data.id)] : []), undo)
   }
 
+  // The clipboard of blocks: their Markdown with its Box (source.js copyBlocks), kept in localStorage for the deck,
+  // so that a paste works after a reload and in another window of the same deck. A figure's tag needs the deck's
+  // import, so blocks copied in one deck do not paste into another. The Markdown also goes to the system clipboard.
+  const CLIPBOARD_KEY = 'slide-editor:clipboard'
+  async function copySelection({ cut = false } = {}) {
+    const els = selection.filter((el) => !isTitle(el))
+    if (!els.length) return setStatus(selection.length ? 'A title cannot be copied; duplicate the slide' : 'Select a block to copy', 'error')
+    flush()
+    // Each block's place as its slide pinned would have it (a pinned slide's blocks carry theirs in their Box), in the
+    // order copyBlocks gives the texts: a paste puts each block where it was.
+    const slide = els[0].closest('section.slide')
+    const places = pinnable(slide) && !isPinned(slide) ? pinnedPlaces(slide) : null
+    const sets = [...els].sort((a, b) => slideOf(a) - slideOf(b) || blockIndex(a) - blockIndex(b)).map((el) => places?.get(el) ?? null)
+    let data
+    try { data = await send('copy', { ids: els.map((el) => el.dataset.edit) }) } catch (error) { return failed(error) }
+    try { localStorage.setItem(CLIPBOARD_KEY, JSON.stringify({ deck: location.pathname, texts: data.texts, sets })) } catch {}
+    navigator.clipboard?.writeText(data.texts.join('\n\n')).catch(() => {})
+    const what = els.length === 1 ? describe(els[0]) : `${els.length} blocks`
+    if (cut) removeSelection()
+    else setStatus(`Copied: ${what}. ⌘V pastes on the slide shown`, 'ok')
+  }
+  function paste() {
+    let clip = null
+    try { clip = JSON.parse(localStorage.getItem(CLIPBOARD_KEY)) } catch {}
+    if (!clip?.texts?.length) return setStatus('Nothing to paste: select a block and press ⌘C', 'error')
+    if (clip.deck !== location.pathname) return setStatus('The blocks were copied in another deck; paste them into its slides.mdx by hand, with their imports', 'error')
+    const slide = activeSlide()
+    const own = primary() && slide.contains(primary()) && !inner ? primary() : null
+    const blocks = blocksOf(slide).filter((b) => !isTitle(b))
+    const after = own?.dataset.edit ?? blocks.at(-1)?.dataset.edit ?? `${activeIndex()}/t`
+    // The slide is pinned first, and each block lands where it was on its own slide, over what is there.
+    const sets = pinnable(slide) && Array.isArray(clip.sets) && clip.sets.length === clip.texts.length && clip.sets.some(Boolean) ? clip.sets : undefined
+    const { edit, undo } = afterPin(slide, { type: 'paste', after, texts: clip.texts, sets })
+    structural(edit, (data) => select((data.pasted ?? []).map(byId).filter(Boolean)), undo)
+  }
+
+  // A deleted slide goes from the stage and the list at once, before the server's render, and the next slide (the one
+  // before, for the last) takes its place, on the stage and selected in the list, so the list does not scroll.
   function slideEdit(type, index) {
     if (index < 0) return
-    if (type === 'delete-slide') slideList()[index].style.opacity = '0.3'
     select([])
-    structural({ type, slide: index }, (data) => panel.focus(data.slide))
+    if (type !== 'delete-slide' || slideList().length < 2) return structural({ type, slide: index }, (data) => panel.focus(data.slide))
+    const slides = slideList()
+    const gone = slides[index]
+    const shownBefore = activeIndex()
+    const next = slides[index + 1] ?? slides[index - 1]
+    showAfter = next
+    gone.style.display = 'none'
+    panel.drop(index)
+    deck.dispatchEvent(new CustomEvent('deck:slides', { detail: { index: slides.indexOf(next) } }))
+    structural({ type, slide: index }, () => panel.focus(activeIndex()), () => {
+      showAfter = null
+      gone.style.display = ''
+      rebuildPanel()
+      deck.dispatchEvent(new CustomEvent('deck:slides', { detail: { index: shownBefore } }))
+    })
   }
 
   async function undo(action) {
@@ -1377,6 +1722,7 @@ export function initEditor(deck) {
     document.querySelector('[data-deck="exit"]')?.setAttribute('title', 'Stop editing (Esc)')
     store({ on: true })
     panel.show()
+    animations.show()
     lastIndex = -1
     renderToolbar()
     requestAnimationFrame(frame)
@@ -1384,6 +1730,8 @@ export function initEditor(deck) {
 
   function turnOff() {
     flush()
+    deck.querySelectorAll('[data-edit$="/t"][title]').forEach((el) => el.removeAttribute('title'))
+    if (scaling) setScaleMode(false)
     closeEditor()
     exitWords()
     togglePalette(false)
@@ -1395,12 +1743,18 @@ export function initEditor(deck) {
     toggle.classList.remove('se-active')
     document.querySelector('[data-deck="exit"]')?.setAttribute('title', 'Back to the post (Esc)')
     panel.hide()
+    animations.hide()
     for (const box of [selectBox, hoverBox, ...outlines]) place(box, null)
     helpEl.hidden = true
     store({ on: false, select: [] })
   }
 
-  document.addEventListener('fullscreenchange', () => { if (document.fullscreenElement && on) turnOff() })
+  // Present (full screen) turns editing off; leaving full screen (Esc) turns it on again.
+  let presenting = false
+  document.addEventListener('fullscreenchange', () => {
+    if (document.fullscreenElement && on) { presenting = true; turnOff() }
+    else if (!document.fullscreenElement && presenting) { presenting = false; turnOn() }
+  })
   // ✕ in the nav, while editing: as Esc with nothing selected, it stops editing and stays on the deck.
   document.addEventListener('click', (event) => {
     if (!on || !(event.target instanceof Element) || !event.target.closest('[data-deck="exit"]')) return
@@ -1412,13 +1766,16 @@ export function initEditor(deck) {
   window.addEventListener('pageshow', (event) => { if (event.persisted && on) turnOff() })
 
   // --- pointer and keys (capture, ahead of the deck and its figures) ------------------------------
-  const outsideStage = (target) => !(target instanceof Element) || !!target.closest('.se-toolbar, .se-source, .se-panel, .deck-nav, .deck-notes') || !deck.contains(target)
+  const outsideStage = (target) => !(target instanceof Element) || !!target.closest('.se-toolbar, .se-source, .se-panel, .se-anim, .deck-nav, .deck-notes') || !deck.contains(target)
   const deepKey = (event) => event.metaKey || event.ctrlKey
 
+  // A title is the slide's heading in slides.mdx, not a free text box: its tooltip, while editing, says how it differs.
+  const TITLE_HINT = "The slide's title: its heading in slides.mdx, so there is one per slide. Delete empties it and keeps its box; type or press Enter to write a new one. To remove the slide, delete it in the slide list."
   document.addEventListener('pointermove', (event) => {
     if (!on || dragging) return
     const { block, target } = event.altKey ? {} : under(event.clientX, event.clientY)
     hovered = block && deepKey(event) && target !== block ? target : block ?? null
+    if (hovered && isTitle(hovered) && !hovered.title) hovered.title = TITLE_HINT
   }, true)
 
   document.addEventListener('pointerdown', (event) => {
@@ -1430,7 +1787,7 @@ export function initEditor(deck) {
     if (handle && primary()) {
       event.preventDefault()
       event.stopPropagation()
-      return startResize(event, handle.dataset.handle)
+      return scaling ? startScale(event) : startResize(event, handle.dataset.handle)
     }
     if (outsideStage(event.target)) {
       if (!(event.target instanceof Element && event.target.closest('.se-palette, [data-act="palette"]'))) togglePalette(false)
@@ -1453,13 +1810,14 @@ export function initEditor(deck) {
     if (!block) return startMarquee(event, event.shiftKey)
     if (deepKey(event) && target !== block) {
       selectInner(block, target)
-      return startMove(event, inner?.el)
+      return scaling ? startScale(event) : startMove(event, inner?.el)
     }
     // Shift adds a block to the selection when pressed; a selected one leaves it only on a click, not a drag, so
     // that Shift can also keep the drag of a selection straight (startMove).
     if (event.shiftKey && selection.includes(block)) return startMove(event, block, () => select(selection.filter((el) => el !== block)))
     if (event.shiftKey) select([...selection, block])
     else if (!selection.includes(block) || inner) select([block])
+    if (scaling) return startScale(event)
     startMove(event, block)
   }, true)
 
@@ -1498,6 +1856,7 @@ export function initEditor(deck) {
       return saveNow(event.target)
     }
     if (picking || editor || typing(event.target)) return
+    if (event.target instanceof Element && event.target.closest('.se-menu')) return // a thumbnail's right-click menu keeps its keys (panel.js)
     // The palette's opacity slider keeps its arrow keys; Esc still closes the palette.
     if (event.target instanceof Element && event.target.closest('.se-palette') && event.key !== 'Escape') return
     if (code === 'KeyE' && !mod && !alt && !on) {
@@ -1509,6 +1868,9 @@ export function initEditor(deck) {
     const handled = () => { event.preventDefault(); event.stopPropagation() }
     // A letter typed into selected text edits it, as in a text box: in selected words, or with one text block
     // selected, it opens the block's Markdown (the letter itself is not typed, so a stray key changes nothing).
+    // K: scale mode, and V back to moving, as in Figma (ahead of the letter that opens a block's Markdown).
+    if (code === 'KeyK' && !mod && !alt && !words) { handled(); return setScaleMode() }
+    if (code === 'KeyV' && !mod && !alt && scaling) { handled(); return setScaleMode(false) }
     const letter = key.length === 1 && /\p{L}/u.test(key) && !mod && !alt
     const textBlock = words ?? (!inner && selection.length === 1 && !isFigure(selection[0]) ? selection[0] : null)
     if (letter && textBlock) { handled(); const el = textBlock; exitWords(); return openEditor(el) }
@@ -1518,6 +1880,7 @@ export function initEditor(deck) {
     if (key === 'Escape') {
       handled()
       if (!palette().hidden) return togglePalette(false)
+      if (scaling) return setScaleMode(false)
       if (words) return exitWords()
       if (inner) return select([inner.block])
       if (selection.length) return select([])
@@ -1525,7 +1888,11 @@ export function initEditor(deck) {
     }
     if (mod && code === 'KeyZ') { handled(); return undo(event.shiftKey ? 'redo' : 'undo') }
     if (mod && code === 'KeyY') { handled(); return undo('redo') }
-    if (event.target instanceof Element && event.target.closest('.se-panel')) return // the slide list's own keys (panel.js)
+    // Copy, cut and paste, also with the slide list focused: a paste goes to the slide shown. In selected words, the
+    // browser copies the words.
+    if (mod && !alt && !event.shiftKey && code === 'KeyV') { handled(); return paste() }
+    if (mod && !alt && !event.shiftKey && (code === 'KeyC' || code === 'KeyX') && !words && !inner && selection.length) { handled(); return copySelection({ cut: code === 'KeyX' }) }
+    if (event.target instanceof Element && event.target.closest('.se-panel, .se-anim')) return // the slide list's and the animation list's own keys
     if (mod && !alt && code === 'KeyA') { handled(); return select(blocksOf(activeSlide())) }
     if (key === 'Tab') { handled(); return cycle(event.shiftKey ? -1 : 1) }
     if (!targets().length) return

@@ -22,7 +22,7 @@ import remarkParse from 'remark-parse'
 import remarkMdx from 'remark-mdx'
 import remarkGfm from 'remark-gfm'
 import remarkMath from 'remark-math'
-import { headingOf, isEditable, slideBlocks, slidesFromHeadings, versionOf } from '../lib/slide-headings.js'
+import { TRANSITIONS, headingOf, isEditable, slideBlocks, slidesFromHeadings, versionOf } from '../lib/slide-headings.js'
 import { formatRules, formatStyle, parseRules, parseStyle } from './css.js'
 import { canonical, countBefore, nth } from './text.js'
 
@@ -234,16 +234,19 @@ function readHeading(source, slide) {
   return { start, end, prefix: match[0], hashes: match[1], kind: match[2] ?? null, settings, titleStart: start + match[0].length }
 }
 
-function setTitleStyle(source, slide, style) {
-  if (!slide.heading) return setAttribute(source, slide.node, 'titleStyle', style || null)
+// Set one setting of a slide, in its heading's [kind …] tag or as a <Slide> attribute; '' removes it.
+function setSlideSetting(source, slide, name, value) {
+  if (!slide.heading) return setAttribute(source, slide.node, name, value || null)
   const h = readHeading(source, slide)
-  const settings = h.settings.filter(([name]) => name !== 'titleStyle')
-  if (style) settings.push(['titleStyle', style])
+  const settings = h.settings.filter(([n]) => n !== name)
+  if (value) settings.push([name, value])
   const kind = h.kind ?? slide.kind
   const keep = settings.length || kind !== slide.implied
   const tag = keep ? `[${kind}${settings.map(([n, v]) => ` ${n}=${/[\s"]/.test(v) ? `"${v}"` : v}`).join('')}] ` : ''
   return splice(source, h.start, h.titleStart, h.hashes + tag)
 }
+
+const setTitleStyle = (source, slide, style) => setSlideSetting(source, slide, 'titleStyle', style)
 
 function titleStyle(source, slide) {
   if (!slide.heading) return stringAttribute(slide.node, 'titleStyle')
@@ -252,9 +255,10 @@ function titleStyle(source, slide) {
 
 // --- blocks ------------------------------------------------------------------------
 
-// A Box around one element (<p slot="note">): the element keeps its own style attribute.
+// A Box around one element (<p slot="note">): the element keeps its own style attribute, unless the Box has a style
+// too. The page puts the Box's style after the element's (rehypeSlideBoxes), so the Box's wins, and holds the block's.
 const boxedElement = (block) => (isBox(block) && block.children.length === 1 && isElement(block.children[0]) ? block.children[0] : null)
-const styleHolder = (block) => (isElement(block) ? block : boxedElement(block) ?? (isBox(block) ? block : null))
+const styleHolder = (block) => (isElement(block) ? block : isBox(block) && attribute(block, 'style') ? block : boxedElement(block) ?? (isBox(block) ? block : null))
 const blockStyle = (block) => (styleHolder(block) ? stringAttribute(styleHolder(block), 'style') : '')
 const blockInner = (block) => (isBox(block) ? stringAttribute(block, 'inner') : '')
 
@@ -278,7 +282,7 @@ function wrap(source, block, attributes, blankLines) {
 // Set (or remove, with '') one of a block's Box attributes, style or inner. An element's style is
 // its own attribute. A Box left with no attributes is removed, and its content stays.
 function setBlockAttribute(source, block, name, value, blankLines) {
-  if (name === 'style' && (isElement(block) || boxedElement(block))) return setAttribute(source, styleHolder(block), 'style', value || null)
+  if (name === 'style' && (isElement(block) || (isBox(block) && styleHolder(block) !== block))) return setAttribute(source, styleHolder(block), 'style', value || null)
   if (isBox(block)) {
     if (value || block.attributes.some((a) => a.name !== name)) return setAttribute(source, block, name, value || null)
     const { start, end } = span(block)
@@ -366,8 +370,12 @@ function editText(source, id, text) {
   let next
   if (title) {
     const line = text.replace(/\s*\n\s*/g, ' ').trim()
-    if (!line) throw new EditError('a title cannot be empty')
-    if (slide.heading) next = splice(source, readHeading(source, slide).titleStart, span(slide.heading).end, line)
+    if (!line) return removeTitle(source, slide)
+    if (slide.heading) {
+      const { titleStart } = readHeading(source, slide)
+      // an emptied title's heading ends at its tag: the text needs a space after it
+      next = splice(source, titleStart, span(slide.heading).end, /[ \t]$/.test(source.slice(0, titleStart)) ? line : ` ${line}`)
+    }
     else {
       const t = attributeText(source, slide.node, 'title')
       if (!t) throw new EditError(`slide ${slide.index + 1} has no title attribute`)
@@ -390,10 +398,26 @@ function cut(source, start, end) {
   return before + (before.endsWith('\n') ? after.replace(/^[ \t]*(\r?\n[ \t]*)*\r?\n/, '') : after)
 }
 
+// Delete a slide's title: its text goes, and the title stays as an empty box in its place (as in Keynote), which
+// Enter or typing fills again. A heading keeps its [kind …] tag, so that the slide keeps its kind.
+function removeTitle(source, slide) {
+  let next
+  if (slide.heading) {
+    const h = readHeading(source, slide)
+    const tag = h.kind ? source.slice(h.start, h.titleStart).trimEnd() : `${h.hashes}[${slide.implied}]`
+    next = splice(source, h.start, h.end, tag)
+  } else {
+    if (!attributeText(source, slide.node, 'title')) throw new EditError(`slide ${slide.index + 1} has no title to delete`)
+    next = setAttribute(source, slide.node, 'title', '')
+  }
+  if (parse(next).length !== parse(source).length) throw new EditError('the title could not be emptied on its own; edit it in slides.mdx')
+  return { source: next, reload: true }
+}
+
 function removeBlock(source, id) {
   const slides = parse(source)
-  const { block, title } = find(slides, id)
-  if (title) throw new EditError('a title cannot be deleted; delete the slide')
+  const { slide, block, title } = find(slides, id)
+  if (title) return removeTitle(source, slide)
   const { start, end } = span(block)
   const next = cut(source, start, end)
   parse(next)
@@ -425,6 +449,72 @@ function insertBlock(source, id, text) {
   return { source: next, reload: true, id: `${slide.index}/${at}` }
 }
 
+// The Markdown of blocks `ids` (each with its Box, so a copy keeps its place and style), for the editor's clipboard:
+// in the order of the slide, without the indentation of the lines they stand on.
+export function copyBlocks(source, ids) {
+  if (!Array.isArray(ids) || !ids.length) throw new EditError('select a block to copy')
+  const slides = parse(source)
+  const found = ids.map((id) => ({ id, ...find(slides, id) }))
+  if (found.some((f) => f.title)) throw new EditError('a title cannot be copied; duplicate the slide')
+  found.sort((a, b) => a.slide.index - b.slide.index || a.index - b.index)
+  return found.map(({ block }) => {
+    const { start, end } = span(block)
+    const indent = lineIndent(source, start)
+    return source.slice(start, end).split('\n').map((line, i) => (i && line.startsWith(indent) ? line.slice(indent.length) : line)).join('\n')
+  })
+}
+
+// Two lists with one bullet character, one after the other, are one list in Markdown: a copied list's items take
+// the other character (- and *, or 1. and 1)), which starts a list of its own. `text` starts at `indent`.
+function otherBullets(text, indent) {
+  const item = new RegExp(`^(${indent.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})(?:([-*+])|(\\d+)([.)]))(?=[ \\t]|$)`, 'gm')
+  return text.replace(item, (_, lead, bullet, n, delim) => lead + (bullet ? (bullet === '-' ? '*' : '-') : n + (delim === '.' ? ')' : '.')))
+}
+
+// CSS for a new block (`set`), such as its place on a pinned slide, written once the block is.
+function withStyle(result, set) {
+  if (set == null) return result
+  if (typeof set !== 'object' || Array.isArray(set)) throw new EditError('a new block\'s style must be a set of CSS properties')
+  return Object.keys(set).length ? { ...result, source: editStyle(result.source, result.id, set).source } : result
+}
+
+// One copied block (from copyBlocks) as a block of its own after block `id` (or, for "<slide>/t", as the slide's
+// first block), at the indentation of the blocks there. A list that would join a list beside it takes the other
+// bullet character.
+function placeBlock(source, id, text) {
+  const slides = parse(source)
+  const { slide, block, title, index } = find(slides, id)
+  const before = title && !slide.heading ? slide.blocks[0]?.node : null
+  if (title && !slide.heading && !before) throw new EditError('add a first block to a hand-written <Slide> in slides.mdx')
+  const indent = before ? lineIndent(source, span(before).start) : title ? '' : lineIndent(source, span(block).start)
+  const lines = String(text).replace(/\s+$/, '').replace(/^\s*\n/, '')
+  const indented = lines.split('\n').map((line) => (line.trim() ? indent + line : line)).join('\n')
+  const attempt = (t) => (before ? splice(source, span(before).start, span(before).start, `${t.slice(indent.length)}\n\n${indent}`) : insertAfter(source, title ? span(slide.heading).end : span(block).end, t))
+  const fits = (next) => {
+    const now = parse(next)
+    return now.length === slides.length && now[slide.index]?.blocks.length === slide.blocks.length + 1
+  }
+  let next = attempt(indented)
+  if (!fits(next)) next = attempt(otherBullets(indented, indent))
+  if (!fits(next)) throw new EditError('the pasted block did not become a block of its own; paste it in slides.mdx')
+  return { source: next, id: `${slide.index}/${before || title ? 0 : index + 1}` }
+}
+
+// Copied blocks (from copyBlocks), pasted in their order after block `id` (or, for "<slide>/t", as the slide's
+// first blocks). `sets`, when given, holds CSS for each pasted block (or null): its place on a pinned slide.
+function pasteBlocks(source, id, texts, sets) {
+  if (!Array.isArray(texts) || !texts.length || texts.some((t) => typeof t !== 'string' || !t.trim())) throw new EditError('nothing to paste: select a block and copy it first')
+  if (sets != null && (!Array.isArray(sets) || sets.length !== texts.length)) throw new EditError('the places of the pasted blocks do not match the blocks')
+  let next = source
+  let after = id
+  const ids = []
+  texts.forEach((text, i) => {
+    ;({ source: next, id: after } = withStyle(placeBlock(next, after, text), sets?.[i] ?? null))
+    ids.push(after)
+  })
+  return { source: next, reload: true, id: ids[0], pasted: ids }
+}
+
 // A copy of block `id` (with its Box), right after it.
 function duplicateBlock(source, id) {
   const slides = parse(source)
@@ -432,12 +522,10 @@ function duplicateBlock(source, id) {
   if (title) throw new EditError('a title cannot be copied; duplicate the slide')
   const { start, end } = span(block)
   let copy = source.slice(start, end)
-  // Two lists with one bullet character, one after the other, are one list in Markdown: the copy's
-  // items take the other character (- and *, or 1. and 1)), which starts a list of its own.
+  // The copy of a list would join the list: its items take the other bullet character.
   if (block.type === 'list') {
     const indent = lineIndent(source, start)
-    const item = new RegExp(`^(${indent.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})(?:([-*+])|(\\d+)([.)]))(?=[ \\t]|$)`, 'gm')
-    copy = (indent + copy).replace(item, (_, lead, bullet, n, delim) => lead + (bullet ? (bullet === '-' ? '*' : '-') : n + (delim === '.' ? ')' : '.'))).slice(indent.length)
+    copy = otherBullets(indent + copy, indent).slice(indent.length)
   }
   const next = insertAfter(source, end, lineIndent(source, start) + copy)
   if (parse(next)[slide.index]?.blocks.length !== slide.blocks.length + 1) throw new EditError('the copy did not become a block of its own; copy it in slides.mdx')
@@ -508,6 +596,108 @@ function wordsRoot(source, slide, block, title) {
   return { node }
 }
 
+// `text` in bold (mark 'strong') or italic ('emphasis'), between the characters `before` and `after`. ** and *
+// work between word characters or white space; otherwise the element does. `delimiter` is the one the source used,
+// when it is kept: _ and __ do not work inside a word, so with them only the white space rule applies.
+function marked(text, before, after, mark, delimiter) {
+  const md = delimiter ?? (mark === 'strong' ? '**' : '*')
+  const [open, close] = mark === 'strong' ? ['<strong>', '</strong>'] : ['<em>', '</em>']
+  const words = !md.startsWith('_') && /^\w/.test(text) && /\w$/.test(text)
+  const safe = words || (/^[\s(]?$/.test(before ?? '') && /^[\s).,;:!?]?$/.test(after ?? ''))
+  return safe ? `${md}${text}${md}` : `${open}${text}${close}`
+}
+
+// The mark of `wrapper` (a strong or emphasis node) taken off the source range [from, to) inside it; the text of the
+// wrapper before and after the range keeps the mark, in the wrapper's own delimiter where it works. A cut never falls
+// inside a child that is not plain text (a nested *emphasis*, a link, inline code): it moves out to the child's edge.
+// White space next to a cut goes outside the mark, since `**bold **` is not bold.
+function unmark(source, wrapper, from, to, mark) {
+  const outer = span(wrapper)
+  const kids = wrapper.children.filter((c) => c.position)
+  const inner = { start: span(kids[0]).start, end: span(kids.at(-1)).end }
+  for (const kid of kids) {
+    if (kid.type === 'text') continue
+    const k = span(kid)
+    if (from > k.start && from < k.end) from = k.start
+    if (to > k.start && to < k.end) to = k.end
+  }
+  from = Math.max(from, inner.start)
+  to = Math.min(to, inner.end)
+  const open = source.slice(outer.start, inner.start)
+  const delimiter = /^(\*\*|__|\*|_)$/.test(open) ? open : undefined
+  const before = source.slice(inner.start, from)
+  const after = source.slice(to, inner.end)
+  const lead = before.trimEnd()
+  const trail = after.trimStart()
+  const middle = before.slice(lead.length) + source.slice(from, to) + after.slice(0, after.length - trail.length)
+  const head = lead ? marked(lead, source[outer.start - 1], middle[0], mark, delimiter) : ''
+  const tail = trail ? marked(trail, middle.at(-1), source[outer.end], mark, delimiter) : ''
+  return splice(source, outer.start, outer.end, head + middle + tail)
+}
+
+// The nodes whose children are the words of one line: a mark does not cross from one to the next.
+const LINES = new Set(['paragraph', 'heading', 'tableCell'])
+
+// The source position of the first and the last character that a node shows.
+const firstLeaf = (node) => (node.children?.some((c) => c.position) ? firstLeaf(node.children.find((c) => c.position)) : span(node).start)
+const lastLeaf = (node) => (node.children?.some((c) => c.position) ? lastLeaf(node.children.findLast((c) => c.position)) : span(node).end)
+
+// The source of [from, to) with each element in `nodes` (and inside them) that `isMark` accepts replaced by its
+// content. A node that [from, to) touches lies wholly inside it.
+function withoutMark(source, nodes, from, to, isMark) {
+  let out = ''
+  let at = from
+  for (const node of nodes) {
+    const s = span(node)
+    const kids = node.children?.filter((c) => c.position) ?? []
+    if (s.end <= at || s.start >= to || !kids.length) continue
+    const inner = { start: span(kids[0]).start, end: span(kids.at(-1)).end }
+    out += source.slice(at, isMark(node) ? s.start : inner.start)
+    out += withoutMark(source, kids, inner.start, inner.end, isMark)
+    at = isMark(node) ? s.end : inner.end
+  }
+  return out + source.slice(at, to)
+}
+
+// The selected words of one line (`segs`, from formatWords) as one range for a mark: { start, end, text }, where
+// text is the source of [start, end) with the marks inside it taken out. The range takes in each mark it touches
+// and each mark next to it with only white space between. Null when the selection starts or ends inside an
+// element that is not a mark, part of whose words are not selected (the caller marks each run of words instead).
+function joinMark(source, segs, isMark) {
+  const first = segs.reduce((a, b) => (b.start < a.start ? b : a))
+  const last = segs.reduce((a, b) => (b.end > a.end ? b : a))
+  let common = first.run.ancestors.find((n) => last.run.ancestors.includes(n))
+  // An element whose words are all selected (a colored span) goes inside the mark, so the mark can join one beside it.
+  while (!LINES.has(common.type) && first.run.ancestors.indexOf(common) < first.run.ancestors.length - 1 && first.start <= firstLeaf(common) && last.end >= lastLeaf(common)) common = first.run.ancestors[first.run.ancestors.indexOf(common) + 1]
+  const kids = common.children.filter((c) => c.position)
+  const childOf = (seg) => [seg.run.node, ...seg.run.ancestors][[seg.run.node, ...seg.run.ancestors].indexOf(common) - 1]
+  let a = kids.indexOf(childOf(first))
+  let b = kids.indexOf(childOf(last))
+  let start = first.start
+  let end = last.end
+  const blank = (from, to) => !source.slice(from, to).trim()
+  if (kids[a].type !== 'text') {
+    if (!isMark(kids[a]) && start > firstLeaf(kids[a])) return null
+    start = span(kids[a]).start
+  }
+  if (kids[b].type !== 'text') {
+    if (!isMark(kids[b]) && end < lastLeaf(kids[b])) return null
+    end = span(kids[b]).end
+  }
+  // A mark before or after, with only white space between, joins the range.
+  if (blank(span(kids[a]).start, start)) {
+    if (a > 0 && kids[a].type === 'text' && isMark(kids[a - 1])) start = span(kids[--a]).start
+    else if (a > 1 && kids[a].type !== 'text' && kids[a - 1].type === 'text' && blank(span(kids[a - 1]).start, span(kids[a - 1]).end) && isMark(kids[a - 2])) start = span(kids[(a -= 2)]).start
+    else if (a > 0 && kids[a].type !== 'text' && isMark(kids[a - 1])) start = span(kids[--a]).start
+  }
+  if (blank(end, span(kids[b]).end)) {
+    if (b < kids.length - 1 && kids[b].type === 'text' && isMark(kids[b + 1])) end = span(kids[++b]).end
+    else if (b < kids.length - 2 && kids[b].type !== 'text' && kids[b + 1].type === 'text' && blank(span(kids[b + 1]).start, span(kids[b + 1]).end) && isMark(kids[b + 2])) end = span(kids[(b += 2)]).end
+    else if (b < kids.length - 1 && kids[b].type !== 'text' && isMark(kids[b + 1])) end = span(kids[++b]).end
+  }
+  return { start, end, text: withoutMark(source, kids, start, end, isMark) }
+}
+
 const colorSpan = (node) => node?.type === 'mdxJsxTextElement' && node.name === 'span' && node.attributes.length === 1 && !!attribute(node, 'style') && parseStyle(stringAttribute(node, 'style')).every(([p]) => p === 'color')
 
 // Color, bold or italic for the words selected on the page. `plain` is the block's text as the page
@@ -557,25 +747,33 @@ function formatWords(source, id, { plain, start, end, color, mark }) {
 
   let next = source
   if (mark) {
-    const inside = (seg) => seg.run.ancestors.find((n) => n.type === mark)
+    // the mark in Markdown (** or *), or as the element the editor writes where those do not work (<strong>, <em>)
+    const tags = mark === 'strong' ? ['strong', 'b'] : ['em', 'i']
+    const isMark = (n) => n.type === mark || (n.type === 'mdxJsxTextElement' && tags.includes(n.name) && !n.attributes.length)
+    const inside = (seg) => seg.run.ancestors.find(isMark)
     const off = segments.every(inside)
-    for (const seg of segments) {
-      const wrapper = inside(seg)
-      if (off) {
-        // Take the mark off where it holds exactly these words.
-        if (wrapper.children.length === 1 && seg.whole) {
-          const outer = span(wrapper)
-          const inner = span(wrapper.children[0])
-          next = splice(next, outer.start, outer.end, next.slice(inner.start, inner.end))
-        }
-        continue
+    if (off) {
+      // Every selected word is in the mark: take it off those words. Each element of the mark that they touch is cut
+      // around them, so the words before and after the selection keep it. Elements are cut last first, so the
+      // offsets of the ones before stay valid.
+      const cuts = new Map()
+      for (const seg of segments) {
+        const wrapper = inside(seg)
+        const cut = cuts.get(wrapper) ?? { from: seg.start, to: seg.end }
+        cuts.set(wrapper, { from: Math.min(cut.from, seg.start), to: Math.max(cut.to, seg.end) })
       }
-      if (wrapper) continue
-      const text = next.slice(seg.start, seg.end)
-      const [md, open, close] = mark === 'strong' ? ['**', '<strong>', '</strong>'] : ['*', '<em>', '</em>']
-      // ** and * work between word characters or white space; otherwise the element does.
-      const safe = (/^\w/.test(text) && /\w$/.test(text)) || (/^[\s(]?$/.test(next[seg.start - 1] ?? '') && /^[\s).,;:!?]?$/.test(next[seg.end] ?? ''))
-      next = splice(next, seg.start, seg.end, safe ? `${md}${text}${md}` : `${open}${text}${close}`)
+      for (const [wrapper, { from, to }] of [...cuts].sort(([, x], [, y]) => y.from - x.from)) next = unmark(next, wrapper, from, to, mark)
+    } else {
+      // Some selected words are not in the mark: the selection becomes one element of it, line by line (a paragraph,
+      // heading or table cell), with the marks it touches or that only white space parts from it joined in. Where the
+      // selection starts or ends inside another element (a link, a colored span), each run of words gets its own mark.
+      const lines = new Map()
+      for (const seg of segments) {
+        const line = seg.run.ancestors.find((n) => LINES.has(n.type)) ?? seg.run.ancestors.at(-1)
+        lines.set(line, [...(lines.get(line) ?? []), seg])
+      }
+      const edits = [...lines.values()].map((segs) => joinMark(next, segs, isMark) ?? segs.filter((seg) => !inside(seg)).map((seg) => ({ start: seg.start, end: seg.end, text: next.slice(seg.start, seg.end) })))
+      for (const { start, end, text } of edits.flat().sort((x, y) => y.start - x.start)) next = splice(next, start, end, marked(text, next[start - 1], next[end], mark))
     }
   } else {
     for (const seg of segments) {
@@ -593,6 +791,29 @@ function formatWords(source, id, { plain, start, end, color, mark }) {
   return { source: next, rerender: true }
 }
 
+// --- animations ---------------------------------------------------------------------
+
+// A block's animations, as its Box's attributes (lib/slide-headings.js, lib/slides.js): fadeIn, fadeOut and underline,
+// each the click of its slide at which it plays (1, 2, …). `set` maps each to its click, or to null to remove it. The page
+// draws the change from the server's render.
+const ANIMATIONS = ['fadeIn', 'fadeOut', 'underline']
+const animationOf = (block, name) => (isBox(block) ? stringAttribute(block, name) : '')
+
+function editAnimation(source, id, set) {
+  let text = source
+  for (const name of ANIMATIONS) {
+    if (!(name in set)) continue
+    const value = set[name] == null ? '' : String(set[name])
+    if (value && !/^[1-9]\d{0,2}$/.test(value)) throw new EditError(`${name} must be a click number (1, 2, …), not "${value}"`)
+    const slides = parse(text)
+    const { block, title } = find(slides, id)
+    if (title) throw new EditError('a slide title does not animate; animate a block')
+    if (animationOf(block, name) === value) continue
+    text = writeChecked(slides, id, (blank) => setBlockAttribute(text, block, name, value, blank), (next, f) => animationOf(f.block, name), value)
+  }
+  return text === source ? { source, unchanged: true } : { source: text, rerender: true }
+}
+
 // --- slides ---------------------------------------------------------------------------
 
 // A slide's text in the file: from its heading to the next slide, or its <Slide> element.
@@ -604,6 +825,24 @@ function slideSpan(source, slides, index, { imports = true } = {}) {
   while (end > start && /\s/.test(source[end - 1])) end--
   if (imports && slides.imports.some((n) => span(n).start >= start && span(n).start < end)) throw new EditError(`slide ${index + 1} holds an import; move the import to the top of slides.mdx first`)
   return { slide, start, end }
+}
+
+// The deck cut into its slides, for the dev server, which compiles each slide as a module of its own
+// (lib/deck-modules.js): the source range of each import and export, and of each slide, with whether a
+// title came before it (the first `#` is the title slide, a later one a divider). A slide's text keeps
+// its place in the file, so that positions in it are positions in slides.mdx.
+export function cutDeck(source) {
+  const slides = parse(source)
+  let sawTitle = false
+  return {
+    esm: slides.imports.map((n) => [span(n).start, span(n).end]),
+    slides: slides.map((slide, i) => {
+      const { start, end } = slideSpan(source, slides, i, { imports: false })
+      const part = { start, end, sawTitle }
+      if (!slide.heading || slide.heading.depth === 1) sawTitle = true
+      return part
+    }),
+  }
 }
 
 function duplicateSlide(source, index) {
@@ -674,13 +913,75 @@ function moveSlide(source, from, to) {
   return { source: next, reload: true, slide: to }
 }
 
+// --- transitions ---------------------------------------------------------------------
+
+const checkTransition = (value) => {
+  if (value && !TRANSITIONS.includes(value)) throw new EditError(`unknown transition "${value}" (one of ${TRANSITIONS.join(', ')})`)
+}
+
+// The animation into slide `index`: transition=… in its tag, or '' for the deck's.
+function setSlideTransition(source, index, value) {
+  checkTransition(value)
+  const slides = parse(source)
+  const next = setSlideSetting(source, findSlide(slides, index), 'transition', value)
+  if (next === source) return { source, unchanged: true }
+  if (parse(next).length !== slides.length) throw new EditError('the transition could not be set on its own; set it in slides.mdx')
+  return { source: next, reload: true }
+}
+
+// Pin a slide (pinned=true in its heading's tag, or pinned="true" on a <Slide>): its blocks stand where their
+// translate puts them, and do not flow (slides.css). false lets the slide lay out its blocks again.
+function setSlidePinned(source, index, value) {
+  const slides = parse(source)
+  const next = setSlideSetting(source, findSlide(slides, index), 'pinned', value ? 'true' : '')
+  if (next === source) return { source, unchanged: true }
+  if (parse(next).length !== slides.length) throw new EditError('the slide could not be pinned on its own; set pinned=true in slides.mdx')
+  return { source: next, reload: true }
+}
+
+// Skip a slide (skip=true in its heading's tag, or skip="true" on a <Slide>): the deck passes over it when presenting
+// (lib/slides.js). false shows it again.
+function setSlideSkip(source, index, value) {
+  const slides = parse(source)
+  const next = setSlideSetting(source, findSlide(slides, index), 'skip', value ? 'true' : '')
+  if (next === source) return { source, unchanged: true }
+  if (parse(next).length !== slides.length) throw new EditError('the slide could not be skipped on its own; set skip=true in slides.mdx')
+  return { source: next, reload: true }
+}
+
+// The deck's animation between slides: `transition` in the front matter. none, the default, removes it.
+function setDeckTransition(source, value) {
+  checkTransition(value)
+  const match = FRONTMATTER.exec(source)
+  if (!match) throw new EditError('slides.mdx has no front matter')
+  const [whole, delims, raw] = match
+  const start = match.index + whole.indexOf(delims) + delims.length
+  const lines = raw.split('\n') // raw starts and ends with a line break
+  const at = lines.findIndex((line) => /^transition\s*:/.test(line))
+  const line = value && value !== 'none' ? `transition: ${value}` : null
+  if (at >= 0 && line) lines[at] = line
+  else if (at >= 0) lines.splice(at, 1)
+  else if (line) lines.splice(lines.length - 1, 0, line)
+  const next = splice(source, start, start + raw.length, lines.join('\n'))
+  if (next === source) return { source, unchanged: true }
+  if (parse(next).length !== parse(source).length) throw new EditError('the front matter could not be changed on its own; edit it in slides.mdx')
+  return { source: next, reload: true }
+}
+
 // One edit, or a batch of them applied in order as one step:
 //   { type: 'style', id, set }            { type: 'inner', id, selector, set }
-//   { type: 'text', id, text }            { type: 'insert', after: id, text }
+//   { type: 'text', id, text }            { type: 'insert', after: id, text, set? }
 //   { type: 'delete', id }                { type: 'duplicate', id }
+//   { type: 'paste', after: id, texts, sets? }   blocks copied with copyBlocks, after block `after`
+//                                         (set, sets: CSS for the new blocks, such as their places on a pinned slide)
 //   { type: 'words', id, plain, start, end, color | mark }   words selected on the page
 //   { type: 'duplicate-slide', slide }    { type: 'delete-slide', slide }
 //   { type: 'move-slide', slide, to }
+//   { type: 'slide-transition', slide, value }   value '' for the deck's
+//   { type: 'slide-pinned', slide, value }        true pins the slide, false unpins it
+//   { type: 'slide-skip', slide, value }          true skips the slide when presenting, false shows it
+//   { type: 'deck-transition', value }
+//   { type: 'animation', id, set }        set: { fadeIn, fadeOut, underline }, each a click number or null
 //   { type: 'batch', edits: [...] }
 // A change of CSS also returns `inverse`, the edit that undoes it (for a batch, a batch).
 export function applyEdit(source, edit) {
@@ -689,12 +990,18 @@ export function applyEdit(source, edit) {
     case 'inner': return editInner(source, edit.id, edit.selector, edit.set ?? {})
     case 'text': return editText(source, edit.id, String(edit.text ?? ''))
     case 'delete': return removeBlock(source, edit.id)
-    case 'insert': return insertBlock(source, edit.after, edit.text)
+    case 'insert': return withStyle(insertBlock(source, edit.after, edit.text), edit.set ?? null)
     case 'duplicate': return duplicateBlock(source, edit.id)
+    case 'paste': return pasteBlocks(source, edit.after, edit.texts, edit.sets ?? null)
     case 'words': return formatWords(source, edit.id, edit)
     case 'duplicate-slide': return duplicateSlide(source, edit.slide)
     case 'delete-slide': return removeSlide(source, edit.slide)
     case 'move-slide': return moveSlide(source, edit.slide, edit.to)
+    case 'slide-transition': return setSlideTransition(source, edit.slide, String(edit.value ?? ''))
+    case 'slide-pinned': return setSlidePinned(source, edit.slide, edit.value === true)
+    case 'slide-skip': return setSlideSkip(source, edit.slide, edit.value === true)
+    case 'deck-transition': return setDeckTransition(source, String(edit.value ?? ''))
+    case 'animation': return editAnimation(source, edit.id, edit.set ?? {})
     case 'batch': {
       if (!Array.isArray(edit.edits) || !edit.edits.length) throw new EditError('an empty batch')
       let text = source

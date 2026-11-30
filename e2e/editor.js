@@ -317,6 +317,62 @@ export async function editorChecks({ check, launch, root }) {
       return `${Math.round(before.width)} → ${Math.round(after.width)} px on screen; ${style}`
     })
 
+    // Where each block of `slide` (0-based) is on the screen, by id: a figure's island has no box, so its children's.
+    const places = (slide) => ev(`(() => { const rect = (el) => { if (getComputedStyle(el).display !== 'contents') return el.getBoundingClientRect(); const rs = [...el.children].map(rect).filter((r) => r.width || r.height); return rs.length ? { left: Math.min(...rs.map((r) => r.left)), top: Math.min(...rs.map((r) => r.top)) } : el.getBoundingClientRect() }; return Object.fromEntries([...document.querySelectorAll('.deck > .slide')[${slide}].querySelectorAll('[data-edit]')].map((el) => { const r = rect(el); return [el.dataset.edit, [Math.round(r.left), Math.round(r.top)]] })) })()`)
+    const moved = (before, after, skip = []) => Object.keys(before).filter((id) => !skip.includes(id) && (!after[id] || Math.abs(after[id][0] - before[id][0]) > 1 || Math.abs(after[id][1] - before[id][1]) > 1))
+    const headingOf = (slide) => read().split('\n').filter((l) => /^#{1,2} /.test(l) || /^<Slide[ >]/.test(l))[slide]
+
+    await step('a resize pins the slide: the title and the other blocks stay where they are, after a reload too, and one undo takes it all back', async () => {
+      const before = await places(target.slide - 1)
+      const p = await center(paragraph)
+      await click(p.x, p.y)
+      const handle = await center('.se-handle[data-handle="e"]')
+      await drag(handle.x, handle.y, handle.x - 240, handle.y)
+      await saved()
+      const heading = headingOf(target.slide - 1)
+      if (!/pinned=true/.test(heading)) throw new Error(`the slide is not pinned: ${heading}`)
+      const shifted = moved(before, await places(target.slide - 1))
+      if (shifted.length) throw new Error(`the resize moved ${shifted.join(', ')}`)
+      await page.evaluate('location.reload()')
+      await sleep(500)
+      await editing()
+      await ev('window.__stay = 1')
+      const served = moved(before, await places(target.slide - 1))
+      if (served.length) throw new Error(`after a reload, ${served.join(', ')} stand elsewhere`)
+      await key('z', ['meta'])
+      await sleep(900)
+      if (read() !== original) throw new Error('one undo did not take back both the pin and the resize')
+      return `${heading}; ${Object.keys(before).length} blocks kept their places, and after a reload`
+    })
+
+    await step('a paste lands where the block was on its slide, over the blocks of the slide shown, which do not move', async () => {
+      const from = (await places(target.slide - 1))[target.id]
+      const p = await center(paragraph)
+      await click(p.x, p.y)
+      await key('c', ['meta'])
+      await sleep(500)
+      const other = await ev(`[...document.querySelectorAll('.deck > .slide')].findIndex((s, i) => i !== ${target.slide - 1} && !s.matches('.video-slide, .embed-slide') && s.querySelectorAll('[data-edit]').length >= 2)`)
+      if (other < 0) throw new Error('the deck has no other slide with two blocks')
+      await ev(`location.hash = '#${other + 1}'`)
+      await sleep(600)
+      const before = await places(other)
+      await clickBackground()
+      await drawn(() => key('v', ['meta']))
+      const after = await places(other)
+      const added = Object.keys(after).filter((id) => !(id in before))
+      const shifted = moved(before, after)
+      const heading = headingOf(other)
+      await undoAll()
+      await ev(`location.hash = '#${target.slide}'`)
+      await sleep(600)
+      if (added.length !== 1) throw new Error(`the paste added ${added.length} blocks`)
+      if (!/pinned=true/.test(heading)) throw new Error(`the slide is not pinned: ${heading}`)
+      if (shifted.length) throw new Error(`the paste moved ${shifted.join(', ')}`)
+      const [dx, dy] = [after[added[0]][0] - from[0], after[added[0]][1] - from[1]]
+      if (Math.abs(dx) > 1 || Math.abs(dy) > 1) throw new Error(`the pasted block is ${dx}, ${dy} px from where it was on its slide`)
+      return `on slide ${other + 1}, at ${after[added[0]]} as on slide ${target.slide}; ${Object.keys(before).length} blocks stayed`
+    })
+
     await step('a title\'s size is written to its heading tag, and the server renders it the same after a reload', async () => {
       const t = await center(title)
       await click(t.x, t.y)
@@ -324,8 +380,9 @@ export async function editorChecks({ check, launch, root }) {
       await key('.', ['meta', 'shift'])
       await sleep(700)
       await saved()
-      const line = read().split('\n').find((l) => l.includes(`titleStyle="font-size: ${size + 2}px"`))
-      if (!line?.startsWith('## [text titleStyle=')) throw new Error(`no heading tag with the new size; the heading reads ${line}`)
+      // A change of the title's size pins the slide first: its tag holds pinned=true, and the title's place and size.
+      const line = read().split('\n').find((l) => /^## \[text /.test(l) && l.includes(`font-size: ${size + 2}px`))
+      if (!line || !/pinned=true/.test(line) || !/titleStyle="[^"]*translate: /.test(line)) throw new Error(`no pinned heading tag with the new size; the headings read ${read().split('\n').filter((l) => l.startsWith('## ')).slice(0, 4).join(' | ')}`)
       await page.evaluate(`location.reload()`)
       await sleep(500)
       await editing()
@@ -499,6 +556,59 @@ export async function editorChecks({ check, launch, root }) {
       return `slide ${index + 1}: ${before} → ${after} blocks; "${selected}" selected`
     })
 
+    await step('⌘C copies a paragraph with its Box; ⌘V on another slide pastes it there, selected; undo removes it', async () => {
+      await ev(`location.hash = '#${target.slide}'`)
+      await sleep(500)
+      const p = await center(paragraph)
+      await click(p.x, p.y)
+      await key('ArrowDown', ['shift']) // a Box with a translate, to see the copy keep it
+      await sleep(700)
+      await saved()
+      const moved = read()
+      if (!readBlock(moved, target.id).style) throw new Error('the nudge wrote no style')
+      await key('c', ['meta'])
+      await page.waitFor(`/^Copied/.test(document.querySelector('.se-status').textContent)`, { timeout: 8000, what: 'the copy' })
+      // The last slide with a block, other than this one.
+      const to = await ev(`[...document.querySelectorAll('.deck > .slide')].findLastIndex((s, i) => i !== ${target.slide - 1} && s.querySelector('[data-edit]:not([data-edit$="/t"])'))`)
+      await ev(`location.hash = '#${to + 1}'`)
+      await sleep(500)
+      const before = outline(read()).slides[to].blocks.length
+      await drawn(() => key('v', ['meta']))
+      const after = outline(read()).slides[to].blocks.length
+      if (after !== before + 1) throw new Error(`slide ${to + 1} has ${after} blocks, not ${before + 1}`)
+      const text = readBlock(moved, target.id).text
+      const pasted = await ev(`JSON.parse(sessionStorage.getItem('slide-editor:' + location.pathname)).select`)
+      if (pasted.length !== 1 || readBlock(read(), pasted[0]).text !== text || readBlock(read(), pasted[0]).style !== readBlock(moved, target.id).style) throw new Error(`the selected block on slide ${to + 1} is ${pasted.join() || 'none'}, not a copy of the paragraph with its style`)
+      await drawn(() => key('z', ['meta']))
+      if (read() !== moved) throw new Error('undo did not remove the pasted block')
+      await undoAll()
+      return `slide ${target.slide} → slide ${to + 1} (${pasted[0]}): ${before} → ${after} blocks`
+    })
+
+    await step('K turns on scale mode: a drag on a corner scales the paragraph from its center (CSS scale); Esc leaves the mode', async () => {
+      await ev(`location.hash = '#${target.slide}'`)
+      await sleep(500)
+      const p = await center(paragraph)
+      await click(p.x, p.y)
+      await key('k')
+      if (!(await ev(`document.body.classList.contains('se-scaling')`))) throw new Error('K did not turn on scale mode')
+      const before = await box(paragraph)
+      const h = await center('.se-handle[data-handle="se"]')
+      await drag(h.x, h.y, p.x + (h.x - p.x) * 1.5, p.y + (h.y - p.y) * 1.5)
+      await sleep(700)
+      await saved()
+      const style = readBlock(read(), target.id).style
+      const k = Number(/(?:^|; )scale: ([\d.]+)/.exec(style)?.[1])
+      if (!(Math.abs(k - 1.5) < 0.05)) throw new Error(`the drag wrote "${style}"`)
+      const after = await box(paragraph)
+      if (Math.abs(after.left + after.width / 2 - (before.left + before.width / 2)) > 2) throw new Error('the paragraph did not keep its center')
+      await key('Escape')
+      if (await ev(`document.body.classList.contains('se-scaling')`)) throw new Error('Esc did not leave scale mode')
+      if (!/Paragraph/.test(await what())) throw new Error('Esc in scale mode also took away the selection')
+      await undoAll()
+      return style
+    })
+
     await step('Option+click uses a figure as a reader does; a plain click selects it', async () => {
       const index = await ev(`[...document.querySelectorAll('.deck > .slide')].findIndex((s) => s.querySelector('astro-island[data-edit] .fig-play'))`)
       await ev(`location.hash = '#${index + 1}'`)
@@ -556,6 +666,29 @@ export async function editorChecks({ check, launch, root }) {
       if (copied !== count + 1 || now !== 3) throw new Error(`after ⌘D: ${copied} slides (not ${count + 1}), on slide ${now}`)
       if (read() !== original) throw new Error('Delete on the copy did not bring slides.mdx back')
       return `${count} → ${copied} → ${count} slides; the copy was shown as slide ${now}`
+    })
+
+    await step('Delete in the slide list takes the slide away at once: the next slide is shown and selected in its place, and the list keeps its scroll and its thumbnails', async () => {
+      await ev(`document.querySelector('.se-slide[data-index="1"]').scrollIntoView({ block: 'center' })`)
+      await sleep(200)
+      const t = await center('.se-slide[data-index="1"] .se-slide-frame')
+      await click(t.x, t.y)
+      await sleep(500)
+      const next = await ev(`document.querySelectorAll('.deck > .slide')[2].dataset.title`)
+      const scroll = await ev(`document.querySelector('.se-panel').scrollTop`)
+      let early = null
+      await drawn(async () => {
+        await key('Delete')
+        early = await ev(`document.querySelector('.deck > .slide.active').dataset.title`)
+      })
+      const state = await ev(`(() => { const p = document.querySelector('.se-panel'); const r = p.getBoundingClientRect(); const blank = [...p.querySelectorAll('.se-slide')].filter((it) => { const b = it.getBoundingClientRect(); return b.bottom > r.top && b.top < r.bottom && !it.querySelector('.se-slide-stage').firstElementChild }).length; return { scroll: p.scrollTop, blank, current: p.querySelector('.se-current')?.dataset.index, focused: document.activeElement?.dataset?.index } })()`)
+      const shown = await at()
+      await drawn(() => key('z', ['meta']))
+      if (early !== next) throw new Error(`right after Delete the stage shows "${early}", not the next slide "${next}"`)
+      if (shown !== 2 || state.current !== '1' || state.focused !== '1') throw new Error(`after the delete: slide ${shown} shown, ${JSON.stringify(state)}`)
+      if (Math.abs(state.scroll - scroll) > 1 || state.blank) throw new Error(`the list scrolled from ${scroll} to ${state.scroll}, or shows ${state.blank} blank thumbnails`)
+      if (read() !== original) throw new Error('undo did not bring slides.mdx back')
+      return `"${next}" shown at once, in the deleted slide's place; the list kept its scroll`
     })
 
     await step('a dragged thumbnail moves its slide, ⌘↑ moves it back one, and undo brings slides.mdx back; nothing reloads', async () => {
@@ -637,10 +770,11 @@ export async function editorChecks({ check, launch, root }) {
         await ev(`window.fetch = window.__fetch; window.__held.splice(0).forEach((go) => go())`)
       })
       if (!read().includes(`**${two.word}**`)) throw new Error(`no **${two.word}** in slides.mdx`)
-      // Bold on the colored word: it keeps its color (slides.css gives bold primary ink otherwise).
+      // Bold on the colored word: it keeps its color (slides.css gives bold primary ink otherwise). The bold goes around
+      // the colored span when the word is all of it, or inside the span otherwise; either way the word shows the span's color.
       if (!(await selectWord(one.word))) throw new Error(`"${one.word}" is not in the redrawn paragraph`)
       await drawn(() => key('b', ['meta']))
-      const inks = await ev(`(() => { const s = [...document.querySelectorAll(${JSON.stringify(paragraph + ' strong')})].find((el) => el.textContent === ${JSON.stringify(one.word)}); const span = s?.closest('span[style]') ?? s?.querySelector('span[style]'); return s && span ? [getComputedStyle(s).color, getComputedStyle(span).color] : null })()`)
+      const inks = await ev(`(() => { const s = [...document.querySelectorAll(${JSON.stringify(paragraph + ' strong')})].find((el) => el.textContent === ${JSON.stringify(one.word)}); const span = s?.closest('span[style]') ?? s?.querySelector('span[style]'); return s && span ? [getComputedStyle(span.contains(s) ? s : span).color, getComputedStyle(span).color] : null })()`)
       if (!inks || inks[0] !== inks[1]) throw new Error(`the bold colored word is ${inks?.[0]}, its color ${inks?.[1]}`)
       // The eyedropper: over the colored word, the loupe names the theme color; a click gives it to
       // the selected words, by the theme's name, and keeps it among the recent colors.

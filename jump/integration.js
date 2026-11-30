@@ -161,7 +161,12 @@ export default function jumpToSource() {
           }
           // Only the page's own requests: a POST of JSON from the same origin.
           if (req.method !== 'POST' || !/^application\/json\b/.test(req.headers['content-type'] ?? '')) return reply(405, { error: 'POST JSON only' })
-          if (req.headers.origin && new URL(req.headers.origin).host !== req.headers.host) return reply(403, { error: 'wrong origin' })
+          // A proxy or port forward in front of the dev server can rewrite Host, so the browser's own Sec-Fetch-Site
+          // decides when it is present; the Origin-to-Host comparison is the fallback for browsers that do not send it.
+          const site = req.headers['sec-fetch-site']
+          const hosts = [req.headers.host, ...String(req.headers['x-forwarded-host'] ?? '').split(',').map((h) => h.trim())]
+          const sameOrigin = site ? site === 'same-origin' : !req.headers.origin || hosts.includes(new URL(req.headers.origin).host)
+          if (!sameOrigin) return reply(403, { error: 'wrong origin' })
           let raw = ''
           for await (const chunk of req) {
             raw += chunk

@@ -4,6 +4,9 @@ export const site = {
   // The deployed site's address, for a host other than GitHub Pages; leave it blank, and the deploy workflow
   // gives the GitHub Pages address (bloggie/lib/site-url.js).
   url: '',
+  // A link to the site this blog belongs to, shown before the blog's title on every page; for a blog that is one
+  // part of a personal site. Optional: delete it, or set it to null, for a blog that stands alone.
+  // home: { href: 'https://example.com/', label: 'Your Name' },
   author: 'Your Name',
   description: 'Interactive essays by Your Name.',
   lede: 'Interactive essays with live figures, and a talk deck for each.',

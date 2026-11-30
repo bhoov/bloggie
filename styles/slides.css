@@ -31,10 +31,10 @@
   flex-direction: column;
   gap: 32px;
   padding: 64px 88px 56px;
+  /* A slide replaces the one before at once, so an object at the same place on both slides stays
+     still; a deck or slide with a transition animates the change (lib/slides.js). */
   opacity: 0;
   visibility: hidden;
-  transform: translateX(48px);
-  transition: opacity 320ms ease, transform 320ms ease, visibility 0s linear 320ms;
   font-family: var(--serif);
   font-size: 48px;
   line-height: 1.3;
@@ -44,15 +44,9 @@
   isolation: isolate;
 }
 
-.slide.before {
-  transform: translateX(-48px);
-}
-
 .slide.active {
   opacity: 1;
   visibility: visible;
-  transform: none;
-  transition: opacity 320ms ease, transform 320ms ease, visibility 0s;
 }
 
 /* Type scale for the back of the room (see .agents/skills/bloggie-slides). */
@@ -256,6 +250,18 @@
   line-height: 1.5;
 }
 
+/* A deck shows no scrollbars: an area that can scroll (a demo, a figure inside it) still scrolls with the wheel or a
+   swipe, but draws no bar on the stage. check-slides.mjs still reports a slide whose content overflows. */
+.slide,
+.slide * {
+  scrollbar-width: none;
+}
+
+.slide::-webkit-scrollbar,
+.slide ::-webkit-scrollbar {
+  display: none;
+}
+
 .slide .demo > *,
 .slide .demo figure,
 .slide .demo .figure-wide {
@@ -311,6 +317,12 @@
 .slide.table-slide .text-table th, .slide.table-slide .text-table td { white-space: normal; vertical-align: top; }
 .slide.table-slide .text-table td:not(:first-child) { max-width: 15em; }
 
+/* A title whose text was deleted keeps its line, so the slide does not move when it is filled again
+   (Slide.astro; the slide editor shows the empty box). */
+.slide :is(h1, h2)[data-empty] {
+  min-height: 1lh;
+}
+
 /* Builds, used rarely: a step appears when shown. */
 .slide .step {
   opacity: 0;
@@ -319,6 +331,34 @@
 
 .slide .step.shown {
   opacity: 1;
+}
+
+/* Numbered animations (a Box's fadeIn, fadeOut and underline; lib/slides.js): a block fades in or out on its click, and
+   an underline draws itself from the left under the parts its math marks with \htmlClass{underline-part}{…}, in
+   --underline-color (the text's color by default). */
+.slide [data-fade-in],
+.slide [data-fade-out] {
+  transition: opacity 250ms ease;
+}
+
+.slide .step-hidden {
+  opacity: 0;
+}
+
+.slide [data-underline] .underline-part,
+.slide [data-underline]:not(:has(.underline-part)) {
+  background: linear-gradient(var(--underline-color, currentColor), var(--underline-color, currentColor)) no-repeat left bottom / 0% var(--underline-width, 0.08em);
+  transition: background-size 450ms ease;
+}
+
+/* A part of an equation: the line sits under the equation's descenders and brackets. */
+.slide [data-underline] .underline-part {
+  padding-bottom: 0.14em;
+}
+
+.slide [data-underline] .underline-part.step-marked,
+.slide [data-underline].step-marked {
+  background-size: 100% var(--underline-width, 0.08em);
 }
 
 /* Chrome outside the stage. */
@@ -456,9 +496,19 @@
     break-after: page;
   }
 
-  .slide .step {
+  .slide .step,
+  .slide .step-hidden {
     opacity: 1;
     transform: none;
+  }
+
+  .slide[data-skip] {
+    display: none;
+  }
+
+  .slide [data-underline] .underline-part,
+  .slide [data-underline]:not(:has(.underline-part)) {
+    background-size: 100% var(--underline-width, 0.08em);
   }
 
   .deck-nav,
@@ -734,6 +784,30 @@
 
 .slide .slide-body > blockquote p {
   margin: 0;
+}
+
+/* A pinned slide (pinned=true in its heading's tag; the slide editor pins a slide when it first changes the size of a
+   block there, or adds or removes one): the blocks do not flow. Each stands at the slide's top left corner, and its
+   translate moves it to its place, so a change to one block moves no other. The body and a demo's figure area cover the
+   slide and let the pointer through to the blocks under them. The title stays where the slide puts it, which no block
+   changes now; so do an eyebrow and a title slide's byline, which are not blocks. */
+.slide[data-pinned] > :not(h1, h2, .slide-eyebrow, .byline),
+.slide[data-pinned] > :is(.slide-body, .demo) > * {
+  position: absolute;
+  left: 0;
+  top: 0;
+  margin: 0;
+}
+
+.slide[data-pinned] > :is(.slide-body, .demo) {
+  inset: 0;
+  padding: 0;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.slide[data-pinned] > :is(.slide-body, .demo) > * {
+  pointer-events: auto;
 }
 
 /* Print, after the slide kinds above, whose rules these change. A still (components/Still.astro) takes the place of
